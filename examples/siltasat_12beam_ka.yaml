@@ -1,0 +1,83 @@
+# beamplan configuration: Siltasat 12-beam Ka-band example
+project: Siltasat 12-beam Ka frequency plan
+
+# GXT pattern files (GIMS format). Use the TX pattern (gain or EIRP) for FWD and the
+# RX pattern (gain or G/T) for RTN. A single file may be given for both.
+gxt:
+  fwd: Siltasat_12beams_tx_gain_v3.gxt   # TX gain pattern (downlink)
+  rtn: Siltasat_12beams_rx_gain_v3.gxt
+
+satellite_longitude: null        # deg E; null = read long_nom from the GXT header
+beam_numbering: contour_order    # contour_order: beams 1..N in the order of their contours in the
+                                 # GXT file; boresight: keep the file's [Bn] numbers
+
+analysis:
+  coverage_level_db: -5          # edge of coverage contour
+  coverage_mode: contour         # contour: everything inside the EOC contour
+                                 # overlap: inside the EOC contour AND where this beam is the
+                                 #          strongest, i.e. coverage ends at the beam cross-over
+  grid_step_deg: 0.05            # evaluation grid (lon/lat degrees)
+  sidelobe_floor_db: null        # null: use GXT contour values only (no interference outside
+                                 # the outermost contour); a number (e.g. -30) extrapolates to it
+  consider_cross_pol: false      # false: opposite-polarisation beams never interfere
+  xpd_db: 25                     # cross-pol isolation, used only if consider_cross_pol: true
+  ci_threshold_db: 20            # minimum acceptable aggregate C/I
+
+optimiser:
+  iterations: 4000               # annealing steps per restart
+  restarts: 6
+  seed: 1
+
+fwd:                              # forward = user downlink
+  band_ghz: [17.7, 20.2]         # user-beam frequency range
+  polarizations: [RHCP, LHCP]    # or [V, H]
+  n_twta: 8
+  twta_max_bw_mhz: 1100
+  shared_spacing_mhz: 200        # guard between beams sharing a TWTA
+  shared_bw_mode: equal          # equal: each shared beam = (TWTA BW - spacing) / 2
+                                 # user:  bandwidths from shared_bw_mhz
+  shared_bw_mhz: null            # e.g. [600, 300] for every shared TWTA, or one list per
+                                 # shared TWTA: [[600, 300], [450, 450], ...]
+  twta_alignment: auto           # auto | low | high : TWTA channel position in the band
+  dedicated_bw_mhz: null         # bandwidth of beams on a dedicated TWTA (null = TWTA max)
+  bw_round_mhz: 0                # round beam bandwidth down to this raster (0 = off)
+  dedicated_beams: []            # optional: beam numbers that must get a dedicated TWTA
+  shared_beams: []               # optional: beam numbers that must share a TWTA
+                                 # (leave both empty and the tool decides)
+  gateways:                      # optional rows drawn on the chart (display only)
+    - {name: GW1, pol: RHCP, start_ghz: 17.7, stop_ghz: 18.7}
+    - {name: GW2, pol: LHCP, start_ghz: 17.7, stop_ghz: 18.9}
+
+rtn:                              # return = user uplink
+  band_ghz: [27.5, 30.0]
+  polarizations: [RHCP, LHCP]
+  pol_mode: opposite_of_fwd      # opposite_of_fwd | same_as_fwd | independent
+  n_twta: 8
+  twta_max_bw_mhz: 1150
+  shared_spacing_mhz: 200
+  shared_bw_mode: equal
+  shared_bw_mhz: null
+  twta_alignment: auto
+  dedicated_bw_mhz: null
+  bw_round_mhz: 0
+  dedicated_beams: []
+  shared_beams: []
+  gateways:
+    - {name: GW1, pol: LHCP, start_ghz: 27.5, stop_ghz: 29.0}
+    - {name: GW2, pol: RHCP, start_ghz: 27.5, stop_ghz: 28.9}
+
+link_budget:                      # fill the link-budget import template(s)
+  templates:
+    fwd: fwd_user_beams_template_2.xlsx
+  beam_label: "B{n}"             # how beams are written in the Beam column
+  twt_label: "TWT{n}"            # how TWTAs are written in the TWT column
+  values: {}                     # columns the tool cannot compute, by header, e.g.
+  #  "LB [dB]": 1.5              #   a constant for every beam
+  #  "CF [dB]": {1: 0.3, 2: 0.4} #   or one value per beam number
+  #  "Peak EIRP [dBW]": "=C{row}-D{row}-E{row}"   # or an Excel formula ({row} = its row)
+
+output:
+  dir: output
+  basename: Siltasat_12beam_Ka
+  tick_ghz: 0.5
+  classification: null           # e.g. "Internal Sensitive" -> written in Excel footer and Visio title

@@ -1,0 +1,138 @@
+"""Write a Layout Page as a native Visio .vsdx (no Visio installation needed)."""
+from __future__ import annotations
+
+import datetime as _dt
+import os
+import zipfile
+from xml.sax.saxutils import escape
+
+from .layout import Line, Page, Rect, Text
+
+_HERE = os.path.dirname(__file__)
+
+CT = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/visio/document.xml" ContentType="application/vnd.ms-visio.drawing.main+xml"/><Override PartName="/visio/pages/pages.xml" ContentType="application/vnd.ms-visio.pages+xml"/><Override PartName="/visio/pages/page1.xml" ContentType="application/vnd.ms-visio.page+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>"""
+
+RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>"""
+
+DOC_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>"""
+
+PAGES_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>"""
+
+NS = "xmlns='http://schemas.microsoft.com/office/visio/2012/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' xml:space='preserve'"
+
+
+def _f(v: float) -> str:
+    return f"{v:.5f}".rstrip("0").rstrip(".")
+
+
+def _pt(p: float) -> str:
+    return _f(p / 72.0)
+
+
+class _Writer:
+    def __init__(self):
+        self.next_id = 1
+        self.out: list[str] = []
+
+    def _open(self, x, y, w, h):
+        sid = self.next_id
+        self.next_id += 1
+        w, h = max(w, 1e-4), max(h, 1e-4)
+        return sid, (f"<Shape ID='{sid}' Type='Shape' LineStyle='3' FillStyle='3' TextStyle='3'>"
+                     f"<Cell N='PinX' V='{_f(x + w / 2)}'/><Cell N='PinY' V='{_f(y + h / 2)}'/>"
+                     f"<Cell N='Width' V='{_f(w)}'/><Cell N='Height' V='{_f(h)}'/>"
+                     f"<Cell N='LocPinX' V='{_f(w / 2)}' F='Width*0.5'/><Cell N='LocPinY' V='{_f(h / 2)}' F='Height*0.5'/>"
+                     f"<Cell N='Angle' V='0'/>")
+
+    @staticmethod
+    def _text(text, size_pt, color, align="center", bold=False):
+        halign = {"left": 0, "center": 1, "right": 2}[align]
+        return (f"<Cell N='LeftMargin' V='0.02'/><Cell N='RightMargin' V='0.02'/>"
+                f"<Cell N='TopMargin' V='0'/><Cell N='BottomMargin' V='0'/><Cell N='VerticalAlign' V='1'/>"
+                f"<Section N='Character'><Row IX='0'><Cell N='Font' V='Calibri'/><Cell N='Color' V='{color}'/>"
+                f"<Cell N='Size' V='{_pt(size_pt)}' U='PT'/><Cell N='Style' V='{1 if bold else 0}'/></Row></Section>"
+                f"<Section N='Paragraph'><Row IX='0'><Cell N='HorzAlign' V='{halign}'/></Row></Section>"
+                f"<Text>{escape(text)}</Text>")
+
+    def rect(self, r: Rect):
+        _, s = self._open(r.x, r.y, r.w, r.h)
+        s += (f"<Cell N='LineWeight' V='{_pt(0.5)}' U='PT'/>"
+              f"<Cell N='LineColor' V='{r.line or '#000000'}'/><Cell N='LinePattern' V='{1 if r.line else 0}'/>"
+              f"<Cell N='FillForegnd' V='{r.fill or '#FFFFFF'}'/><Cell N='FillPattern' V='{1 if r.fill else 0}'/>"
+              "<Section N='Geometry' IX='0'><Cell N='NoFill' V='0'/><Cell N='NoLine' V='0'/><Cell N='NoShow' V='0'/>"
+              "<Row T='RelMoveTo' IX='1'><Cell N='X' V='0'/><Cell N='Y' V='0'/></Row>"
+              "<Row T='RelLineTo' IX='2'><Cell N='X' V='1'/><Cell N='Y' V='0'/></Row>"
+              "<Row T='RelLineTo' IX='3'><Cell N='X' V='1'/><Cell N='Y' V='1'/></Row>"
+              "<Row T='RelLineTo' IX='4'><Cell N='X' V='0'/><Cell N='Y' V='1'/></Row>"
+              "<Row T='RelLineTo' IX='5'><Cell N='X' V='0'/><Cell N='Y' V='0'/></Row></Section>")
+        if r.text:
+            s += self._text(r.text, r.size_pt, r.text_color)
+        self.out.append(s + "</Shape>")
+
+    def text(self, t: Text):
+        _, s = self._open(t.x, t.y, t.w, t.h)
+        s += "<Cell N='LinePattern' V='0'/><Cell N='FillPattern' V='0'/>"
+        s += self._text(t.text, t.size_pt, t.color, t.align, t.bold)
+        self.out.append(s + "</Shape>")
+
+    def line(self, ln: Line):
+        xs = [p[0] for p in ln.pts]
+        ys = [p[1] for p in ln.pts]
+        x0, y0 = min(xs), min(ys)
+        w, h = max(xs) - x0, max(ys) - y0
+        _, s = self._open(x0, y0, w, h)
+        s += (f"<Cell N='LineWeight' V='{_pt(ln.weight_pt)}' U='PT'/><Cell N='LineColor' V='{ln.color}'/>"
+              "<Cell N='LinePattern' V='1'/><Cell N='FillPattern' V='0'/>"
+              "<Section N='Geometry' IX='0'><Cell N='NoFill' V='1'/><Cell N='NoLine' V='0'/><Cell N='NoShow' V='0'/>")
+        pts = list(ln.pts) + ([ln.pts[0]] if ln.closed else [])
+        for i, (x, y) in enumerate(pts, 1):
+            kind = "MoveTo" if i == 1 else "LineTo"
+            s += f"<Row T='{kind}' IX='{i}'><Cell N='X' V='{_f(x - x0)}'/><Cell N='Y' V='{_f(y - y0)}'/></Row>"
+        self.out.append(s + "</Section></Shape>")
+
+
+def write_vsdx(path: str, page: Page, page_name: str = "Frequency Plan", title: str = ""):
+    w = _Writer()
+    for it in page.items:
+        if isinstance(it, Rect):
+            w.rect(it)
+        elif isinstance(it, Text):
+            w.text(it)
+        elif isinstance(it, Line):
+            w.line(it)
+    page_xml = (f"<?xml version='1.0' encoding='utf-8' ?><PageContents {NS}><Shapes>"
+                + "".join(w.out) + "</Shapes></PageContents>")
+    pages_xml = (f"<?xml version='1.0' encoding='utf-8' ?><Pages {NS}>"
+                 f"<Page ID='0' NameU='{escape(page_name)}' Name='{escape(page_name)}' ViewScale='-1' ViewCenterX='0' ViewCenterY='0'>"
+                 f"<PageSheet LineStyle='0' FillStyle='0' TextStyle='0'>"
+                 f"<Cell N='PageWidth' V='{_f(page.width)}'/><Cell N='PageHeight' V='{_f(page.height)}'/>"
+                 f"<Cell N='PageScale' V='1' U='IN_F'/><Cell N='DrawingScale' V='1' U='IN_F'/>"
+                 f"<Cell N='DrawingSizeType' V='3'/><Cell N='DrawingScaleType' V='0'/><Cell N='PrintPageOrientation' V='2'/>"
+                 f"</PageSheet><Rel r:id='rId1'/></Page></Pages>")
+    with open(os.path.join(_HERE, "resources", "document_base.xml"), encoding="utf-8") as fh:
+        doc = fh.read().replace("TopPage='15'", "TopPage='0'")
+    now = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    core = ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+            "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" "
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" "
+            "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">"
+            f"<dc:title>{escape(title)}</dc:title><dc:creator>beamplan</dc:creator>"
+            f"<dcterms:created xsi:type=\"dcterms:W3CDTF\">{now}</dcterms:created>"
+            f"<dcterms:modified xsi:type=\"dcterms:W3CDTF\">{now}</dcterms:modified></cp:coreProperties>")
+    app = ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+           "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\">"
+           "<Application>Microsoft Visio</Application><AppVersion>16.0000</AppVersion></Properties>")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", CT)
+        z.writestr("_rels/.rels", RELS)
+        z.writestr("docProps/core.xml", core)
+        z.writestr("docProps/app.xml", app)
+        z.writestr("visio/document.xml", doc)
+        z.writestr("visio/_rels/document.xml.rels", DOC_RELS)
+        z.writestr("visio/pages/pages.xml", pages_xml)
+        z.writestr("visio/pages/_rels/pages.xml.rels", PAGES_RELS)
+        z.writestr("visio/pages/page1.xml", page_xml)

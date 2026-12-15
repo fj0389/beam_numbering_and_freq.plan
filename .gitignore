@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+examples/output/
+
+# Project data is kept out of the repository (public): antenna patterns and templates
+*.gxt
+examples/*.xlsx
+*.vsdx

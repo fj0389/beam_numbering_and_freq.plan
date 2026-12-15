@@ -1,0 +1,162 @@
+"""Excel output: link-budget import sheet, per-direction plans, C/I matrices, inputs."""
+from __future__ import annotations
+
+import numpy as np
+from openpyxl import Workbook
+from openpyxl.formatting.rule import CellIsRule
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+
+from .ci import CI_CAP_DB
+from .planner import DirectionPlan
+
+HDR_FILL = PatternFill("solid", fgColor="002060")
+HDR_FONT = Font(bold=True, color="FFFFFF")
+RED = PatternFill("solid", fgColor="F8CBAD")
+GREEN = PatternFill("solid", fgColor="C6EFCE")
+GREY = PatternFill("solid", fgColor="D9D9D9")
+THIN = Side(style="thin", color="BFBFBF")
+BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+
+
+def _table(ws, headers, rows, start_row=1, widths=None):
+    for c, h in enumerate(headers, 1):
+        cell = ws.cell(start_row, c, h)
+        cell.fill, cell.font, cell.border = HDR_FILL, HDR_FONT, BORDER
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for r, row in enumerate(rows, start_row + 1):
+        for c, v in enumerate(row, 1):
+            cell = ws.cell(r, c, v)
+            cell.border = BORDER
+    for c, h in enumerate(headers, 1):
+        w = widths[c - 1] if widths else max(len(str(h)), *(len(str(r[c - 1])) for r in rows)) + 2 if rows else len(h) + 2
+        ws.column_dimensions[get_column_letter(c)].width = min(max(w, 8), 40)
+    ws.freeze_panes = ws.cell(start_row + 1, 1)
+
+
+def _ci(v):
+    return None if v is None or not np.isfinite(v) or v >= CI_CAP_DB else round(float(v), 2)
+
+
+def _worst_interferer(plan: DirectionPlan, beam: int):
+    i = plan.beam_numbers.index(beam)
+    w = plan.weights[i]
+    cands = [(plan.pair_ci[i, j] - 10 * np.log10(w[j]), plan.beam_numbers[j])
+             for j in range(len(w)) if w[j] > 0]
+    if not cands:
+        return None, None
+    v, b = min(cands)
+    if not np.isfinite(v) or v >= CI_CAP_DB:
+        return None, None
+    return f"B{b}", round(float(v), 2)
+
+
+def _nearest_cochannel(plan: DirectionPlan, beam: int):
+    if plan.separation is None:
+        return "-"
+    i = plan.beam_numbers.index(beam)
+    co = [j for j in range(len(plan.beam_numbers)) if plan.weights[i, j] >= 1.0]
+    if not co:
+        return "-"
+    j = min(co, key=lambda j: plan.separation[i, j])
+    return f"B{plan.beam_numbers[j]} ({plan.separation[i, j]:.1f})"
+
+
+def write_excel(path, plans: dict[str, DirectionPlan], beams_info, inputs: dict,
+                threshold_db: float, classification: str | None = None):
+    wb = Workbook()
+
+    # 1) Flat sheet for the link budget tool import
+    ws = wb.active
+    ws.title = "LinkBudget_Import"
+    hdr = ["Direction", "Beam", "Beam Name", "Polarization", "TWTA", "TWTA Shared",
+           "Slot", "Start Freq (GHz)", "Stop Freq (GHz)", "Center Freq (GHz)",
+           "Bandwidth (MHz)", "Aggregate C/I (dB)"]
+    rows = []
+    for d, plan in plans.items():
+        for a in sorted(plan.assignments, key=lambda a: a.beam):
+            rows.append([d, a.beam, f"B{a.beam}", a.pol, a.twta, "Yes" if a.shared else "No",
+                         a.slot, round(a.f_start_ghz, 4), round(a.f_stop_ghz, 4), round(a.fc_ghz, 4),
+                         a.bw_mhz, _ci(plan.ci_agg[a.beam])])
+    _table(ws, hdr, rows)
+
+    # 2) Per-direction plan with C/I verdict
+    for d, plan in plans.items():
+        ws = wb.create_sheet(f"{d}_Plan")
+        hdr = ["Beam", "Polarization", "TWTA", "TWTA Shared", "Slot", "Start (GHz)", "Stop (GHz)",
+               "Center (GHz)", "BW (MHz)", "Aggregate C/I (dB)", "Worst Interferer",
+               "Worst single-entry C/I (dB)", "Nearest co-channel beam (spacing in beam radii)",
+               f"Meets {threshold_db} dB"]
+        rows = []
+        for a in sorted(plan.assignments, key=lambda a: a.beam):
+            wi, wv = _worst_interferer(plan, a.beam)
+            ci = _ci(plan.ci_agg[a.beam])
+            ok = "Yes" if ci is None or ci >= threshold_db else "NO"
+            rows.append([f"B{a.beam}", a.pol, a.twta, "Yes" if a.shared else "No", a.slot,
+                         round(a.f_start_ghz, 4), round(a.f_stop_ghz, 4), round(a.fc_ghz, 4),
+                         a.bw_mhz, ci if ci is not None else "no co-channel overlap", wi or "-",
+                         wv if wv is not None else "-", _nearest_cochannel(plan, a.beam), ok])
+        _table(ws, hdr, rows)
+        last = len(rows) + 1
+        ws.conditional_formatting.add(f"N2:N{last}", CellIsRule(operator="equal", formula=['"NO"'], fill=RED))
+        ws.conditional_formatting.add(f"N2:N{last}", CellIsRule(operator="equal", formula=['"Yes"'], fill=GREEN))
+
+        r0 = last + 3
+        ws.cell(r0, 1, "TWTA channels").font = Font(bold=True)
+        _table(ws, ["TWTA", "Polarization", "Start (GHz)", "Stop (GHz)", "Span (MHz)", "Beams"],
+               [[t.name, t.pol, round(t.f_start_ghz, 4), round(t.f_stop_ghz, 4),
+                 round((t.f_stop_ghz - t.f_start_ghz) * 1000, 1), ", ".join(f"B{b}" for b in t.beams)]
+                for t in plan.twtas], start_row=r0 + 1,
+               widths=[12, 13, 12, 12, 12, 20, 12, 13, 10, 18, 16, 22, 12])
+        ws.freeze_panes = "A2"
+        for w in plan.warnings:
+            r0 += len(plan.twtas) + 3
+            ws.cell(r0, 1, f"WARNING: {w}").font = Font(bold=True, color="C00000")
+
+    # 3) Pairwise C/I matrices
+    for d, plan in plans.items():
+        ws = wb.create_sheet(f"{d}_CI_Matrix")
+        n = len(plan.beam_numbers)
+        ws.cell(1, 1, f"{d} single-entry C/I (dB): row = victim beam, column = interfering beam. "
+                      f"Shaded red: co-frequency co-polar in the proposed plan and below "
+                      f"{threshold_db} dB; grey: not co-frequency/co-polar in the plan. Blank: the interferer's "
+                      f"GXT contours do not reach the victim coverage (no interference in contour data).").font = Font(italic=True)
+        hdr = ["Victim \\ Interferer"] + [f"B{b}" for b in plan.beam_numbers]
+        rows = []
+        for i, b in enumerate(plan.beam_numbers):
+            rows.append([f"B{b}"] + [None if i == j else _ci(plan.pair_ci[i, j]) for j in range(n)])
+        _table(ws, hdr, rows, start_row=3, widths=[18] + [8] * n)
+        for i in range(n):
+            for j in range(n):
+                cell = ws.cell(4 + i, 2 + j)
+                if i == j:
+                    cell.fill = PatternFill("solid", fgColor="000000")
+                elif plan.weights[i, j] >= 1.0:
+                    if plan.pair_ci[i, j] < threshold_db:
+                        cell.fill = RED
+                else:
+                    cell.fill = GREY
+
+    # 4) Beams
+    ws = wb.create_sheet("Beams")
+    _table(ws, ["Beam", "GXT [Bn] section", "Boresight Lon (deg)", "Boresight Lat (deg)", "Peak level",
+                "Contour levels (dB rel.)"],
+           [[f"B{b.number}", f"B{b.gxt_id}", b.lon0, b.lat0, b.peak_db,
+             ", ".join(f"{c.level_db:g}" for c in b.contours)]
+            for b in beams_info])
+
+    # 5) Inputs & assumptions
+    ws = wb.create_sheet("Inputs")
+    ws.column_dimensions["A"].width = 34
+    ws.column_dimensions["B"].width = 90
+    r = 1
+    for k, v in inputs.items():
+        ws.cell(r, 1, k).font = Font(bold=True)
+        ws.cell(r, 2, str(v)).alignment = Alignment(wrap_text=True)
+        r += 1
+
+    if classification:
+        for s in wb.worksheets:
+            s.oddFooter.center.text = f"Classification: {classification}"
+            s.oddHeader.right.text = classification
+    wb.save(path)
