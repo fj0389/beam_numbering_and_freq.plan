@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 
@@ -20,8 +21,30 @@ from .visio_out import write_vsdx
 OPPOSITE = {"RHCP": "LHCP", "LHCP": "RHCP", "V": "H", "H": "V"}
 
 
+def parse_ranges(v) -> list[tuple[float, float]]:
+    """[a, b] | [[a, b], [c, d]] | "a-b, c-d" (GHz) -> sorted list of (lo, hi)."""
+    if isinstance(v, str):
+        out = []
+        for part in v.replace(";", ",").split(","):
+            part = part.strip()
+            if not part:
+                continue
+            m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)", part)
+            if not m:
+                raise ValueError(f"cannot read frequency range '{part}'; write e.g. 19.2-20.2")
+            out.append((float(m.group(1)), float(m.group(2))))
+    elif v and isinstance(v[0], (list, tuple)):
+        out = [(float(a), float(b)) for a, b in v]
+    else:
+        out = [(float(v[0]), float(v[1]))]
+    if not out:
+        raise ValueError("no frequency range given")
+    return sorted(out)
+
+
 def _dir_cfg(name: str, d: dict) -> DirectionConfig:
-    band = d["band_ghz"]
+    segs = parse_ranges(d["band_ghz"])
+    band = (segs[0][0], max(b for _, b in segs))
     pols = tuple(d.get("polarizations", ["RHCP", "LHCP"]))
     if len(pols) != 2:
         raise ValueError(f"{name}: give exactly two polarisations, e.g. [RHCP, LHCP] or [V, H]")
@@ -34,14 +57,22 @@ def _dir_cfg(name: str, d: dict) -> DirectionConfig:
         dedicated_beams=[int(b) for b in d.get("dedicated_beams", []) or []],
         shared_beams=[int(b) for b in d.get("shared_beams", []) or []],
         shared_bw_mode=d.get("shared_bw_mode", "equal"),
-        shared_bw_mhz=d.get("shared_bw_mhz"))
+        shared_bw_mhz=d.get("shared_bw_mhz"),
+        segments=segs)
 
 
 def run(config_path: str, out_dir: str | None = None, quiet: bool = False) -> dict:
-    log = (lambda *a: None) if quiet else (lambda *a: print(*a, flush=True))
     with open(config_path, encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
     base = os.path.dirname(os.path.abspath(config_path))
+    return run_config(cfg, base, out_dir, quiet)
+
+
+def run_config(cfg: dict, base: str, out_dir: str | None = None, quiet: bool = False,
+               log=None) -> dict:
+    """Run the whole analysis from a config dict; relative paths are resolved against base."""
+    if log is None:
+        log = (lambda *a: None) if quiet else (lambda *a: print(*a, flush=True))
     rel = lambda p: p if os.path.isabs(p) else os.path.join(base, p)  # noqa: E731
 
     an = cfg.get("analysis", {})

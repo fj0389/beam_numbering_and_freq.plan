@@ -7,8 +7,8 @@ Payload structure (per direction):
   * Each TWTA carries beams of one polarisation; TWTAs are split between the two
     polarisations so that each polarisation carries half the beams.
   * Beams sharing a TWTA split its bandwidth: bw = (TWTA_BW - (k-1)*spacing) / k.
-  * A TWTA's channel sits inside the user band, aligned to its low or high edge
-    (or the optimiser picks the better of the two).
+  * A TWTA's channel sits inside one of the user's allowed frequency ranges, aligned to the
+    low or high edge of that range; the optimiser picks the range and edge.
 
 The optimiser assigns beams to (polarisation, TWTA, slot) positions and picks the
 TWTA alignments so that the worst aggregate C/I over all beams is maximised.
@@ -40,6 +40,11 @@ class DirectionConfig:
     shared_bw_mode: str = "equal"   # equal: (TWTA_BW - spacing)/k ; user: shared_bw_mhz
     shared_bw_mhz: list | None = None   # [bw slot1, bw slot2] or one such list per shared TWTA
     fixed_pol: dict[int, str] | None = None                    # beam number -> pol
+    segments: list[tuple[float, float]] | None = None          # allowed ranges (GHz); None = whole band
+
+    def allowed_segments(self) -> list[tuple[float, float]]:
+        segs = self.segments or [(self.band_start_ghz, self.band_stop_ghz)]
+        return sorted((float(a), float(b)) for a, b in segs)
 
 
 @dataclass
@@ -98,9 +103,14 @@ def _floor_to(x: float, raster: float) -> float:
 
 
 def build_positions(cfg: DirectionConfig, n_beams: int, pol_counts: dict[str, int] | None = None):
-    band_mhz = (cfg.band_stop_ghz - cfg.band_start_ghz) * 1000
-    if band_mhz <= 0:
-        raise ValueError(f"{cfg.name}: band stop must be above band start")
+    segs = cfg.allowed_segments()
+    if any(b <= a for a, b in segs):
+        raise ValueError(f"{cfg.name}: each frequency range must have stop above start")
+    for (a0, b0), (a1, b1) in zip(segs, segs[1:]):
+        if a1 < b0:
+            raise ValueError(f"{cfg.name}: frequency ranges {a0}-{b0} and {a1}-{b1} GHz overlap")
+    # A TWTA channel must sit inside one contiguous allowed range.
+    band_mhz = max(b - a for a, b in segs) * 1000
     t = min(cfg.n_twta, n_beams)
     if t < 1:
         raise ValueError(f"{cfg.name}: need at least one TWTA")
@@ -165,12 +175,33 @@ def build_positions(cfg: DirectionConfig, n_beams: int, pol_counts: dict[str, in
     return positions, spans, twta_pol
 
 
-def _freqs(cfg, positions, spans, align):
+def channel_starts(cfg, spans):
+    """Candidate start frequencies (GHz) for each TWTA channel: low- or high-aligned in every
+    allowed range it fits into."""
+    mode = cfg.twta_alignment
+    out = []
+    for sp in spans:
+        span = sp / 1000
+        c = []
+        for a, b in cfg.allowed_segments():
+            if span <= (b - a) + 1e-9:
+                if mode in ("auto", "low"):
+                    c.append(round(a, 9))
+                if mode in ("auto", "high"):
+                    c.append(round(b - span, 9))
+        c = sorted(set(c))
+        if not c:
+            raise ValueError(f"{cfg.name}: a {sp:g} MHz TWTA channel does not fit in any allowed "
+                             f"frequency range; widen a range or reduce TWTA/beam bandwidth")
+        out.append(c)
+    return out
+
+
+def _freqs(cfg, positions, starts, align):
     lo = np.empty(len(positions))
     hi = np.empty(len(positions))
     for idx, pos in enumerate(positions):
-        span = spans[pos.twta] / 1000
-        start = cfg.band_start_ghz if align[pos.twta] == 0 else cfg.band_stop_ghz - span
+        start = starts[pos.twta][align[pos.twta]]
         f0 = start + pos.offset_mhz / 1000
         lo[idx], hi[idx] = f0, f0 + pos.bw_mhz / 1000
     return lo, hi
@@ -192,10 +223,8 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
         built = build_positions(cfg, n)
     positions, spans, twta_pol = built
     n_twta = len(spans)
-    band_span = (cfg.band_stop_ghz - cfg.band_start_ghz) * 1000
-    for ti, sp in enumerate(spans):
-        if sp > band_span + 1e-6:
-            warnings.append(f"{cfg.name}: TWTA {ti + 1} span {sp:.0f} MHz exceeds the user band")
+    starts = channel_starts(cfg, spans)
+    n_cand = np.array([len(c) for c in starts])
 
     # allowed[b, pos]: beam b may sit at position pos
     allowed = np.ones((n, n), dtype=bool)
@@ -211,11 +240,11 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
             if b in num_to_idx:
                 allowed[num_to_idx[b]] &= [pos.pol == p for pos in positions]
 
-    fixed_align = {"low": 0, "high": 1}.get(cfg.twta_alignment)
+    movable = n_cand > 1
     rng = np.random.default_rng(seed)
 
     def score(perm, align):
-        lo, hi = _freqs(cfg, positions, spans, align)
+        lo, hi = _freqs(cfg, positions, starts, align)
         # perm[pos] = beam index at that position -> per-beam arrays
         pol = np.empty(n, dtype=object)
         blo, bhi = np.empty(n), np.empty(n)
@@ -250,9 +279,7 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
         raise ValueError(f"{cfg.name}: constraints (dedicated beams / polarisation) cannot be met")
 
     def init_align():
-        if fixed_align is not None:
-            return np.full(n_twta, fixed_align)
-        return rng.integers(0, 2, n_twta)
+        return np.array([rng.integers(k) for k in n_cand])
 
     best = None
     for _ in range(max(1, restarts)):
@@ -262,8 +289,9 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
         for it in range(iterations):
             temp = t0 * (1 - it / iterations) + 1e-3
             p2, a2 = perm.copy(), align.copy()
-            if fixed_align is None and rng.random() < 0.15:
-                a2[rng.integers(n_twta)] ^= 1
+            if movable.any() and rng.random() < 0.15:
+                t = rng.choice(np.flatnonzero(movable))
+                a2[t] = (a2[t] + 1 + rng.integers(n_cand[t] - 1)) % n_cand[t]
             else:
                 i, j = rng.choice(n, 2, replace=False)
                 if not (allowed[p2[i], j] and allowed[p2[j], i]):
@@ -285,10 +313,12 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
                     s, _, _ = score(p2, align)
                     if s > cur + 1e-9:
                         perm, cur, improved = p2, s, True
-            if fixed_align is None:
-                for t in range(n_twta):
+            for t in np.flatnonzero(movable):
+                for k in range(n_cand[t]):
+                    if k == align[t]:
+                        continue
                     a2 = align.copy()
-                    a2[t] ^= 1
+                    a2[t] = k
                     s, _, _ = score(perm, a2)
                     if s > cur + 1e-9:
                         align, cur, improved = a2, s, True
@@ -299,7 +329,7 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
     _, ci, w = score(perm, align)
     if agg_full is not None:            # exact evaluation over every coverage point
         ci = agg_full.per_beam(w)
-    lo, hi = _freqs(cfg, positions, spans, align)
+    lo, hi = _freqs(cfg, positions, starts, align)
 
     # Name TWTAs per polarisation in frequency order for a readable plan.
     twta_beams: dict[int, list[int]] = {t: [] for t in range(n_twta)}

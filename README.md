@@ -22,6 +22,27 @@ stored in this repository:
 
 `.gitignore` excludes `*.gxt`, `*.vsdx` and `examples/*.xlsx` so they are not committed by mistake.
 
+## Browser interface (recommended)
+
+On Windows, double-click **`start_web.bat`**. It installs the libraries and opens the tool in
+your browser at http://127.0.0.1:8050. You can also start it from a terminal:
+
+```bash
+python -m beamplan.web
+```
+
+* Upload the FWD (TX) and RTN (RX) GXT files, and optionally your link-budget import template.
+* Enter the **allowed frequency ranges** per direction. One range (e.g. `19.2-20.2`) or several
+  (e.g. `18.8-19.3, 19.7-20.2`) can be given; every TWTA channel is placed inside one of them.
+* Per direction, set polarizations, number of TWTAs, TWTA maximum bandwidth, spacing between
+  shared beams, shared-beam bandwidth (equal split or user values), dedicated-beam bandwidth,
+  and optionally forced dedicated/shared beams.
+* Press **Run analysis**. The plan and C/I verdict appear on the page, with download buttons for
+  the Excel plan, Visio drawing, PNG preview and filled link-budget file.
+
+Everything runs on your own PC; uploads are kept in `~/.beamplan_web` so you can re-run with
+different inputs without uploading again.
+
 ## Install and run
 
 ```bash
@@ -43,7 +64,7 @@ has these settings:
 
 | Key | Meaning |
 |---|---|
-| `band_ghz` | User-beam frequency range, e.g. `[17.7, 20.2]` (Ka FWD), `[27.5, 30.0]` (Ka RTN), `[10.7, 12.75]` (Ku) |
+| `band_ghz` | Allowed user-beam frequency range(s): `[17.7, 20.2]`, `[[18.8, 19.3], [19.7, 20.2]]` or `"18.8-19.3, 19.7-20.2"` |
 | `polarizations` | The two polarisations: `[RHCP, LHCP]` or `[V, H]` |
 | `n_twta` | Number of TWTAs in that direction |
 | `twta_max_bw_mhz` | Maximum TWTA bandwidth (e.g. 1100 FWD / 1150 RTN) |

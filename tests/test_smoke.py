@@ -71,3 +71,33 @@ def test_link_budget_template(tmp_path):
     rows = list(ws.iter_rows(min_row=3, values_only=True))
     assert [x[0] for x in rows] == [f"B{n}" for n in range(1, 13)]
     assert all(x[7] in (450, 1100) and x[9] in ("RHCP", "LHCP") for x in rows)
+
+
+def test_visio_shape_order_and_ranges(tmp_path):
+    import yaml
+    from beamplan.visio_out import check_order
+    cfg = yaml.safe_load(open(CFG))
+    cfg["gxt"] = {"fwd": os.path.abspath(TX), "rtn": os.path.abspath(GXT)}
+    cfg["link_budget"]["templates"] = {}
+    cfg["optimiser"] = {"iterations": 300, "restarts": 1, "seed": 1}
+    cfg["fwd"].update(band_ghz="18.8-19.3, 19.7-20.2", twta_max_bw_mhz=500, shared_spacing_mhz=50)
+    p = tmp_path / "c.yaml"
+    p.write_text(yaml.safe_dump(cfg))
+    r = run(str(p), str(tmp_path), quiet=True)
+    for a in r["plans"]["FWD"].assignments:
+        assert (18.8 - 1e-9 <= a.f_start_ghz and a.f_stop_ghz <= 19.3 + 1e-9) or \
+               (19.7 - 1e-9 <= a.f_start_ghz and a.f_stop_ghz <= 20.2 + 1e-9)
+    check_order(zipfile.ZipFile(r["paths"]["vsdx"]).read("visio/pages/page1.xml").decode())
+
+
+def test_web_page_runs(tmp_path):
+    import re
+    pytest.importorskip("flask")
+    from beamplan import web
+    web.WORK_ROOT = str(tmp_path)
+    c = web.app.test_client()
+    ws = re.search(r'name="ws" value="([^"]+)"', c.get("/").text).group(1)
+    data = dict(web.DEFAULTS, ws=ws, fwd_ranges="19.2-20.2", rtn_enabled="")
+    data["fwd_gxt"] = (open(TX, "rb"), "tx.gxt")
+    html = c.post("/run", data=data, content_type="multipart/form-data").text
+    assert "Could not run" not in html and "Results" in html

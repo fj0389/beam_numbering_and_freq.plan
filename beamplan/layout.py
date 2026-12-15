@@ -19,6 +19,7 @@ C_GUARD = "#808080"
 C_GW = "#002060"
 C_GW_RES = "#ADB9CA"
 C_TEXT = "#000000"
+C_ALLOWED = "#70AD47"
 POL_COLORS = ["#C00000", "#0070C0"]
 
 
@@ -109,6 +110,11 @@ def _chart(page: Page, plan: DirectionPlan, title: str, top: float, x0: float, x
         page.items.append(Line([(fx(t), y_ticks - 0.12), (fx(t), bottom)], "#000000", 0.5))
         page.items.append(Text(fx(t) - 0.3, y_ticks - 0.05, 0.6, 0.15, f"{t:g}", 7))
     page.items.append(Text(x0 - 1.45, (y_ticks + bottom) / 2 + 0.15, 1.3, 0.3, title, 12, "right"))
+    # allowed user-beam frequency ranges
+    for a, b in cfg.allowed_segments():
+        page.items.append(Rect(fx(a), y_ticks - 0.24, fx(b) - fx(a), 0.07, C_ALLOWED, None))
+    page.items.append(Text(x1 + 0.05, y_ticks - 0.28, 1.2, 0.14, "allowed range", 6, "left",
+                           color="#548235"))
 
     bw_txt = (lambda b, a: f"B{b}: {a.bw_mhz:g} MHz") if label_bw else (lambda b, a: f"B{b}")
     by_beam = {a.beam: a for a in plan.assignments}
