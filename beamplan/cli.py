@@ -10,9 +10,10 @@ import time
 import yaml
 
 from .ci import AggregateCI, build_grid, pairwise_ci, separation_matrix
-from .excel_out import write_excel
+from .excel_out import add_gateway_sheet, write_excel
+from .gateway import GwConfig, plan_feeders, propose_sites
 from .gxt import parse_gxt
-from .layout import build_page
+from .layout import build_gw_page, build_page
 from .lb_export import fill_template
 from .planner import DirectionConfig, optimise
 from .preview_out import write_preview
@@ -40,6 +41,25 @@ def parse_ranges(v) -> list[tuple[float, float]]:
     if not out:
         raise ValueError("no frequency range given")
     return sorted(out)
+
+
+def _gw_cfg(g: dict) -> GwConfig:
+    band = str(g.get("band", "Ka")).replace("/", "").upper().replace("KA", "Ka")
+    if band not in ("Ka", "QV"):
+        raise ValueError("gateway.band must be Ka or QV")
+    pm = g.get("pol_mode", "auto")
+    if pm not in ("auto", "dual", "single"):
+        raise ValueError("gateway.pol_mode must be auto, dual or single")
+    sites = g.get("candidate_sites") or None
+    return GwConfig(
+        band=band,
+        uplink=parse_ranges(g["uplink_ghz"]) if g.get("uplink_ghz") else None,
+        downlink=parse_ranges(g["downlink_ghz"]) if g.get("downlink_ghz") else None,
+        pol_mode=pm, polarizations=tuple(g.get("polarizations", ["RHCP", "LHCP"])),
+        guard_mhz=float(g.get("guard_mhz", 0) or 0), n_spare=int(g.get("n_spare", 1)),
+        min_separation_km=float(g.get("min_separation_km", 500)),
+        edge_buffer_km=float(g.get("edge_buffer_km", 100)),
+        search_margin_deg=float(g.get("search_margin_deg", 6)), candidate_sites=sites)
 
 
 def _dir_cfg(name: str, d: dict) -> DirectionConfig:
@@ -93,7 +113,7 @@ def run_config(cfg: dict, base: str, out_dir: str | None = None, quiet: bool = F
 
     gxt_cfg = cfg["gxt"] if isinstance(cfg["gxt"], dict) else {"fwd": cfg["gxt"], "rtn": cfg["gxt"]}
     directions = [d for d in ("fwd", "rtn") if d in cfg]
-    plans, files, beams_info, peaks = {}, {}, None, {}
+    plans, files, beams_info, peaks, beams_by_dir = {}, {}, None, {}, {}
     for d in directions:
         path = rel(gxt_cfg.get(d) or gxt_cfg.get("fwd") or gxt_cfg.get("rtn"))
         files[d] = path
@@ -122,6 +142,7 @@ def run_config(cfg: dict, base: str, out_dir: str | None = None, quiet: bool = F
                 raise ValueError("RTN polarisations must be the FWD pair for pol_mode "
                                  f"'{mode}' (got {dcfg.polarizations})")
         numbers = [b.number for b in gxt.beams]
+        beams_by_dir[D] = gxt.beams
         peaks[D] = {b.number: b.peak_db for b in gxt.beams}
         plan = optimise(dcfg, numbers, agg_fast, xpd, iters, restarts, seed, agg_full,
                         separation_matrix(grid))
@@ -139,6 +160,35 @@ def run_config(cfg: dict, base: str, out_dir: str | None = None, quiet: bool = F
     title = cfg.get("project", stem)
     classification = out.get("classification")
     gateways = {d.upper(): cfg[d].get("gateways", []) or [] for d in directions}
+
+    gp = None
+    gw = cfg.get("gateway") or {}
+    if gw.get("enabled"):
+        gcfg = _gw_cfg(gw)
+        gp = plan_feeders(gcfg, plans.get("FWD"), plans.get("RTN"))
+        if gp.shares_user_band:
+            gp.sites = propose_sites(gp, beams_by_dir)
+        log(f"[GW] {gp.n_active} active gateway(s), {gp.pol_mode_used} polarisation "
+            f"({' / '.join(gp.pols_used)}); options: "
+            + ", ".join(f"{o['mode']} = {o['n_gw']} GW" for o in gp.options))
+        for s in gp.sites:
+            log(f"[GW] site {s.name} ({s.role}): {s.lat:.2f} N, {s.lon:.2f} E, "
+                f"{s.edge_distance_km:.0f} km from nearest user-beam contour")
+        for w in gp.warnings:
+            log(f"[GW] WARNING: {w}")
+        # Ka: show the gateway occupancy on the user charts, as in the reference drawing.
+        if gp.shares_user_band:
+            for chart, feeder in (("FWD", "RTN"), ("RTN", "FWD")):
+                if chart in plans and feeder in gp.feeders and not gateways.get(chart):
+                    rows = []
+                    for g in range(1, gp.n_active + 1):
+                        for p in gp.pols_used:
+                            xs = [x for x in gp.feeders[feeder].placed if x.gw == g and x.pol == p]
+                            if xs:
+                                rows.append({"name": f"GW{g}", "pol": p,
+                                             "start_ghz": min(x.f_start_ghz for x in xs),
+                                             "stop_ghz": max(x.f_stop_ghz for x in xs)})
+                    gateways[chart] = rows
 
     page = build_page(plans, beams_info, gateways, cov_level, float(out.get("tick_ghz", 0.5)),
                       title + (f"   [{classification}]" if classification else ""))
@@ -170,7 +220,14 @@ def run_config(cfg: dict, base: str, out_dir: str | None = None, quiet: bool = F
     if classification:
         inputs["Classification"] = classification
     write_excel(paths["xlsx"], plans, beams_info, inputs, thr, classification)
-    write_vsdx(paths["vsdx"], page, "Frequency Plan", title)
+    pages = [("Frequency Plan", page)]
+    if gp:
+        gw_page = build_gw_page(gp, beams_by_dir.get("FWD") or beams_info, float(out.get("tick_ghz", 0.5)), title)
+        pages.append(("Gateway Plan", gw_page))
+        add_gateway_sheet(paths["xlsx"], gp, classification)
+        paths["gw_png"] = os.path.join(out_dir, f"{stem}_gateway_plan.png")
+        write_preview(paths["gw_png"], gw_page)
+    write_vsdx(paths["vsdx"], pages, title=title)
     write_preview(paths["png"], page)
     lb = cfg.get("link_budget") or {}
     for d, tpl in (lb.get("templates") or {}).items():
@@ -182,7 +239,7 @@ def run_config(cfg: dict, base: str, out_dir: str | None = None, quiet: bool = F
         paths[f"lb_{D}"] = p
     for k, p in paths.items():
         log(f"wrote {p}")
-    return {"plans": plans, "paths": paths}
+    return {"plans": plans, "paths": paths, "gateway": gp}
 
 
 def main(argv=None):

@@ -206,3 +206,109 @@ def build_page(plans: dict[str, DirectionPlan], beams, gateways: dict, coverage_
     if "FWD" in plans:
         _beam_map(page, beams, plans["FWD"], coverage_level_db, 11.4, 0.8, 5.3, height - 2.0)
     return page
+
+
+# ---------------------------------------------------------------- gateway page
+
+C_GW_BLOCK = "#8EA9DB"
+
+
+def _gw_chart(page: Page, fp, gp, title: str, top: float, x0: float, x1: float, tick_ghz: float) -> float:
+    f_lo, f_hi = fp.ranges[0][0], fp.ranges[-1][1]
+
+    def fx(f):
+        return x0 + (f - f_lo) / (f_hi - f_lo) * (x1 - x0)
+
+    rows = [(g, p) for g in range(1, gp.n_active + 1) for p in gp.pols_used]
+    y_ticks = top - 0.15
+    y = y_ticks - 0.30
+    row_y = []
+    for k, (g, p) in enumerate(rows):
+        if k and rows[k - 1][0] != g:
+            y -= 0.10
+            page.items.append(Line([(x0 - 1.15, y + ROW_GAP / 2), (x1 + 0.3, y + ROW_GAP / 2)], "#7F7F7F", 0.5))
+        y -= ROW_H + ROW_GAP
+        row_y.append(y)
+    bottom = y - 0.05
+    f = np.ceil(f_lo / tick_ghz - 1e-9) * tick_ghz
+    ticks = []
+    while f <= f_hi + 1e-9:
+        ticks.append(round(f, 4))
+        f += tick_ghz
+    for t in sorted(set(ticks + [round(f_lo, 4), round(f_hi, 4)])):
+        page.items.append(Line([(fx(t), y_ticks - 0.12), (fx(t), bottom)], "#000000", 0.5))
+        page.items.append(Text(fx(t) - 0.3, y_ticks - 0.05, 0.6, 0.15, f"{t:g}", 7))
+    for a, b in fp.ranges:
+        page.items.append(Rect(fx(a), y_ticks - 0.24, fx(b) - fx(a), 0.07, C_ALLOWED, None))
+    page.items.append(Text(x0 - 3.0, (y_ticks + bottom) / 2 + 0.15, 1.75, 0.3, title, 11, "right"))
+    for (g, p), ry in zip(rows, row_y):
+        page.items.append(Text(x0 - 1.15, ry + 0.04, 1.1, 0.16, f"GW{g} {p}", 7, "right", bold=True))
+        for x in [q for q in fp.placed if q.gw == g and q.pol == p]:
+            bx = fx(x.f_start_ghz)
+            bw = fx(x.f_stop_ghz) - bx
+            page.items.append(Rect(bx, ry, bw, ROW_H, C_TWTA_BG, "#7F7F7F"))
+            prev = None
+            for beam, s0, s1 in x.block.beam_offsets:
+                a0 = fx(x.f_start_ghz + s0 / 1000)
+                a1 = fx(x.f_start_ghz + s1 / 1000)
+                if prev is not None and a0 > prev + 1e-6:
+                    page.items.append(Rect(prev, ry, a0 - prev, ROW_H, C_GUARD, None))
+                lbl = f"B{beam}: {s1 - s0:g} MHz" if a1 - a0 > 0.95 else f"B{beam}"
+                page.items.append(Rect(a0, ry, a1 - a0, ROW_H, C_BEAM, "#000000", lbl, "#FFFFFF", 7))
+                prev = a1
+        page.items.append(Line([(x1 + 0.02, ry), (x1 + 0.02, ry + ROW_H)], "#FFFFFF", 0.1))
+    return bottom
+
+
+def build_gw_page(gp, user_beams, tick_ghz: float, title: str) -> Page:
+    x0, x1 = 3.3, 10.8
+    n_rows = gp.n_active * len(gp.pols_used)
+    height = max(8.5, 2.2 + len(gp.feeders) * (0.8 + n_rows * (ROW_H + ROW_GAP) + gp.n_active * 0.1))
+    page = Page(17.0, round(height, 2))
+    page.items.append(Text(0.3, height - 0.55, 12, 0.35, title + " — gateway frequency plan", 14, "left", bold=True))
+    band = {"Ka": "Ka FSS", "QV": "Q/V"}.get(gp.cfg.band, gp.cfg.band)
+    tot = {d: sum(x.block.width_mhz for x in fp.placed) for d, fp in gp.feeders.items()}
+    summ = (f"{band} gateways: {gp.n_active} active, "
+            f"{'dual' if gp.pol_mode_used == 'dual' else 'single'} polarisation"
+            f" ({' / '.join(gp.pols_used)}), guard {gp.cfg.guard_mhz:g} MHz.   "
+            + "   ".join(f"{fp.link} ({d}): {tot[d]:g} MHz" for d, fp in gp.feeders.items()))
+    page.items.append(Text(0.3, height - 0.85, 14, 0.22, summ, 9, "left"))
+    top = height - 1.1
+    for d, fp in gp.feeders.items():
+        bottom = _gw_chart(page, fp, gp, f"{fp.link}\n({d} feeder)", top, x0, x1, tick_ghz)
+        top = bottom - 0.35
+    if gp.sites and user_beams:
+        _site_map(page, gp, user_beams, 11.4, 0.8, 5.3, height - 2.2)
+    return page
+
+
+def _site_map(page: Page, gp, beams, x0, y0, w, h):
+    edges = [min(b.contours, key=lambda c: c.level_db) for b in beams]
+    lons = np.concatenate([c.lon for c in edges] + [np.array([s.lon for s in gp.sites])])
+    lats = np.concatenate([c.lat for c in edges] + [np.array([s.lat for s in gp.sites])])
+    lo0, lo1, la0, la1 = lons.min() - 1, lons.max() + 1, lats.min() - 1, lats.max() + 1
+    kx = np.cos(np.radians((la0 + la1) / 2))
+    s = min(w / ((lo1 - lo0) * kx), (h - 0.5) / (la1 - la0))
+    mw, mh = (lo1 - lo0) * kx * s, (la1 - la0) * s
+    ox, oy = x0 + (w - mw) / 2, y0 + 0.4 + (h - 0.5 - mh) / 2
+
+    def xy(lon, lat):
+        return ox + (lon - lo0) * kx * s, oy + (lat - la0) * s
+
+    page.items.append(Rect(ox, oy, mw, mh, "#F2F2F2", "#7F7F7F"))
+    page.items.append(Text(ox, oy + mh + 0.05, mw, 0.2, "Proposed gateway sites (outside user-beam contours)",
+                           9, "left", bold=True))
+    for b, c in zip(beams, edges):
+        page.items.append(Line([xy(a, o) for a, o in zip(c.lon, c.lat)], "#A6A6A6", 0.75, closed=True))
+        bx, by = xy(b.lon0, b.lat0)
+        page.items.append(Text(bx - 0.2, by - 0.1, 0.4, 0.2, str(b.number), 8, color="#7F7F7F"))
+    for st in gp.sites:
+        px, py = xy(st.lon, st.lat)
+        col = "#C00000" if st.role == "active" else "#ED7D31"
+        page.items.append(Rect(px - 0.06, py - 0.06, 0.12, 0.12, col, "#000000"))
+        page.items.append(Text(px + 0.08, py - 0.02, 1.4, 0.16, st.name, 8, "left", bold=True, color=col))
+    page.items.append(Rect(ox, oy - 0.36, 0.12, 0.12, "#C00000", "#000000"))
+    page.items.append(Text(ox + 0.17, oy - 0.38, 1.0, 0.16, "active gateway", 7, "left"))
+    page.items.append(Rect(ox + 1.3, oy - 0.36, 0.12, 0.12, "#ED7D31", "#000000"))
+    page.items.append(Text(ox + 1.47, oy - 0.38, 1.0, 0.16, "spare gateway", 7, "left"))
+    page.items.append(Text(ox + 2.6, oy - 0.38, 2.6, 0.16, "grey: outermost user-beam contours", 7, "left"))

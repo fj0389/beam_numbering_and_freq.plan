@@ -101,3 +101,42 @@ def test_web_page_runs(tmp_path):
     data["fwd_gxt"] = (open(TX, "rb"), "tx.gxt")
     html = c.post("/run", data=data, content_type="multipart/form-data").text
     assert "Could not run" not in html and "Results" in html
+
+
+def test_gateway_plan(tmp_path):
+    import yaml
+    from beamplan.cli import run_config
+    cfg = yaml.safe_load(open(CFG))
+    base = os.path.dirname(os.path.abspath(CFG))
+    cfg["link_budget"]["templates"] = {}
+    cfg["optimiser"] = {"iterations": 300, "restarts": 1, "seed": 1}
+    for d in ("fwd", "rtn"):
+        cfg[d]["gateways"] = []
+    cfg["gateway"] = {"enabled": True, "band": "Ka", "pol_mode": "auto", "guard_mhz": 0, "n_spare": 1}
+    r = run_config(cfg, base, str(tmp_path), quiet=True)
+    gp = r["gateway"]
+    # 8 TWTA blocks of 1100 MHz in 2.5 GHz: 2 per GW/pol -> 2 gateways dual pol, 4 single pol
+    assert gp.n_active == 2 and gp.pol_mode_used == "dual"
+    assert {o["mode"]: o["n_gw"] for o in gp.options} == {"dual": 2, "single": 4}
+    for fp in gp.feeders.values():
+        assert len(fp.placed) == 8
+        for x in fp.placed:
+            assert any(a - 1e-9 <= x.f_start_ghz and x.f_stop_ghz <= b + 1e-9 for a, b in fp.ranges)
+        slots = {}
+        for x in fp.placed:
+            slots.setdefault((x.gw, x.pol), []).append((x.f_start_ghz, x.f_stop_ghz))
+        for iv in slots.values():
+            iv.sort()
+            assert all(iv[k][1] <= iv[k + 1][0] + 1e-9 for k in range(len(iv) - 1))
+    # Ka gateways share the user band: sites proposed outside the user contours, spare included
+    assert gp.shares_user_band and len(gp.sites) == 3
+    assert [s.role for s in gp.sites].count("spare") == 1
+    assert all(s.edge_distance_km >= 100 for s in gp.sites)
+    names = zipfile.ZipFile(r["paths"]["vsdx"]).namelist()
+    assert "visio/pages/page2.xml" in names
+    import openpyxl
+    assert "GW_Plan" in openpyxl.load_workbook(r["paths"]["xlsx"]).sheetnames
+    # too much bandwidth for the gateway band -> clear error
+    cfg["gateway"]["uplink_ghz"] = "27.5-28.0"
+    with pytest.raises(ValueError):
+        run_config(cfg, base, str(tmp_path / "x"), quiet=True)

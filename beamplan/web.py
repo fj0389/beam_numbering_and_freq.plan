@@ -29,7 +29,19 @@ DEFAULTS = {
     "ci_thr": "20",
     "rtn_enabled": "on",
     "rtn_pol_mode": "opposite_of_fwd",
+    "gw_enabled": "",
+    "gw_band": "Ka",
+    "gw_up": "27.5-30.0",
+    "gw_down": "17.7-20.2",
+    "gw_pol_mode": "auto",
+    "gw_pols": "RHCP,LHCP",
+    "gw_guard": "0",
+    "gw_spare": "1",
+    "gw_sep": "500",
+    "gw_buffer": "100",
+    "gw_sites": "",
 }
+GW_BAND_RANGES = {"Ka": ("27.5-30.0", "17.7-20.2"), "QV": ("47.2-50.2, 50.4-51.4", "37.5-42.5")}
 for _d, _band, _bw in (("fwd", "17.7-20.2", "1100"), ("rtn", "27.5-30.0", "1150")):
     DEFAULTS.update({
         f"{_d}_ranges": _band, f"{_d}_pols": "RHCP,LHCP", f"{_d}_ntwta": "8",
@@ -114,6 +126,31 @@ PAGE = r"""<!DOCTYPE html>
 </fieldset>
 {% endfor %}
 </div>
+<fieldset><legend>Gateway (feeder) frequency plan <input type="checkbox" name="gw_enabled" {{'checked' if v.gw_enabled}}></legend>
+ <label>Gateway band<select name="gw_band" id="gw_band" onchange="gwBand(this.value)">
+  <option value="Ka" {{'selected' if v.gw_band=='Ka'}}>Ka FSS</option>
+  <option value="QV" {{'selected' if v.gw_band=='QV'}}>Q/V</option></select></label>
+ <label>GW uplink ranges, FWD feeder (GHz)<input type="text" id="gw_up" name="gw_up" value="{{v.gw_up}}"><small>default for the band; edit as needed</small></label>
+ <label>GW downlink ranges, RTN feeder (GHz)<input type="text" id="gw_down" name="gw_down" value="{{v.gw_down}}"></label>
+ <label>Polarisation use<select name="gw_pol_mode">
+  <option value="auto" {{'selected' if v.gw_pol_mode=='auto'}}>auto: choose the optimum</option>
+  <option value="dual" {{'selected' if v.gw_pol_mode=='dual'}}>split across both polarisations</option>
+  <option value="single" {{'selected' if v.gw_pol_mode=='single'}}>same (single) polarisation</option></select></label>
+ <label>Gateway polarisations<select name="gw_pols">
+  <option value="RHCP,LHCP" {{'selected' if v.gw_pols=='RHCP,LHCP'}}>RHCP / LHCP</option>
+  <option value="LHCP,RHCP" {{'selected' if v.gw_pols=='LHCP,RHCP'}}>LHCP / RHCP</option>
+  <option value="V,H" {{'selected' if v.gw_pols=='V,H'}}>V / H</option>
+  <option value="H,V" {{'selected' if v.gw_pols=='H,V'}}>H / V</option></select></label>
+ <label>Guard between TWTA blocks (MHz)<input type="number" step="any" min="0" name="gw_guard" value="{{v.gw_guard}}"></label>
+ <label>Spare gateways (site proposal only)<input type="number" min="0" name="gw_spare" value="{{v.gw_spare}}"></label>
+ <label>Min. distance between gateways (km)<input type="number" step="any" name="gw_sep" value="{{v.gw_sep}}"><small>used for site proposals when the GW band is the user band (Ka)</small></label>
+ <label>Min. distance from user contours (km)<input type="number" step="any" name="gw_buffer" value="{{v.gw_buffer}}"></label>
+ <label>Candidate sites (optional)<input type="text" name="gw_sites" value="{{v.gw_sites}}" placeholder="tool searches"><small>e.g. Doha 25.3 51.5; Muscat 23.6 58.4 (name lat lon)</small></label>
+</fieldset>
+<script>
+const GW_BANDS = {{gw_bands|tojson}};
+function gwBand(b){document.getElementById('gw_up').value=GW_BANDS[b][0];document.getElementById('gw_down').value=GW_BANDS[b][1];}
+</script>
 <button id="go" type="submit">Run analysis</button>
 </form>
 
@@ -129,7 +166,18 @@ PAGE = r"""<!DOCTYPE html>
   </table>
   {% for w in d.warnings %}<div class="bad">⚠ {{w}}</div>{% endfor %}
  {% endfor %}
+ {% if result.gw %}{% set g = result.gw %}
+  <h3>Gateways: {{g.n}} active ({{g.mode}} polarisation: {{g.pols}}), {{g.band}}</h3>
+  <table><tr><th>Option</th><th>Polarisations</th><th>Gateways needed</th><th>FWD feeder</th><th>RTN feeder</th><th>Smallest spare MHz</th><th>Chosen</th></tr>
+  {% for o in g.options %}<tr><td>{{o[0]}}</td><td>{{o[1]}}</td><td>{{o[2]}}</td><td>{{o[3]}}</td><td>{{o[4]}}</td><td>{{o[5]}}</td><td>{{o[6]}}</td></tr>{% endfor %}</table>
+  <table><tr><th>Feeder</th><th>GW</th><th>Pol</th><th>TWTA</th><th>Beams</th><th>Block MHz</th><th>GW start GHz</th><th>GW stop GHz</th></tr>
+  {% for r in g.blocks %}<tr>{% for c in r %}<td>{{c}}</td>{% endfor %}</tr>{% endfor %}</table>
+  {% if g.sites %}<table><tr><th>Site</th><th>Role</th><th>Lat</th><th>Lon</th><th>Nearest beam</th><th>km to its contour</th><th>On land</th></tr>
+  {% for r in g.sites %}<tr>{% for c in r %}<td>{{c}}</td>{% endfor %}</tr>{% endfor %}</table>{% endif %}
+  {% for w in g.notes %}<div class="bad">⚠ {{w}}</div>{% endfor %}
+ {% endif %}
  <img src="/file/{{ws}}/{{result.run}}/{{result.png}}" alt="frequency plan preview">
+ {% if result.gw_png %}<img src="/file/{{ws}}/{{result.run}}/{{result.gw_png}}" alt="gateway plan preview">{% endif %}
  <pre>{{result.log}}</pre>
 {% elif not error %}
  <p>Upload the GXT file(s), set the allowed frequency ranges and payload parameters, then press <b>Run analysis</b>.</p>
@@ -208,10 +256,34 @@ def _direction(f, d: str) -> dict:
     }
 
 
+def _sites(text: str) -> list[dict]:
+    out = []
+    for part in (text or "").split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        m = re.fullmatch(r"(.*?)\s*(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)", part)
+        if not m:
+            raise ValueError(f"cannot read candidate site '{part}'; write e.g. Doha 25.3 51.5")
+        out.append({"name": m.group(1).strip() or f"Site{len(out) + 1}",
+                    "lat": float(m.group(2)), "lon": float(m.group(3))})
+    return out
+
+
+def _gateway(f) -> dict:
+    parse_ranges(f["gw_up"])
+    parse_ranges(f["gw_down"])
+    return {"enabled": True, "band": f["gw_band"], "uplink_ghz": f["gw_up"], "downlink_ghz": f["gw_down"],
+            "pol_mode": f["gw_pol_mode"], "polarizations": f["gw_pols"].split(","),
+            "guard_mhz": float(f["gw_guard"] or 0), "n_spare": int(f["gw_spare"] or 0),
+            "min_separation_km": float(f["gw_sep"] or 500), "edge_buffer_km": float(f["gw_buffer"] or 100),
+            "candidate_sites": _sites(f["gw_sites"])}
+
+
 @app.get("/")
 def index():
     ws = secrets.token_urlsafe(12)
-    return render_template_string(PAGE, ws=ws, v=DEFAULTS, have={}, result=None, error=None)
+    return render_template_string(PAGE, ws=ws, v=DEFAULTS, have={}, result=None, error=None, gw_bands=GW_BAND_RANGES)
 
 
 @app.post("/run")
@@ -221,6 +293,7 @@ def run():
     os.makedirs(os.path.join(ws_dir, "uploads"), exist_ok=True)
     form = {k: request.form.get(k, "") for k in DEFAULTS}
     form["rtn_enabled"] = "on" if request.form.get("rtn_enabled") else ""
+    form["gw_enabled"] = "on" if request.form.get("gw_enabled") else ""
 
     for key in ("fwd_gxt", "rtn_gxt", "lb_tpl"):
         fs = request.files.get(key)
@@ -252,6 +325,8 @@ def run():
         if form["rtn_enabled"]:
             cfg["rtn"] = _direction(form, "rtn")
             cfg["rtn"]["pol_mode"] = form["rtn_pol_mode"]
+        if form["gw_enabled"]:
+            cfg["gateway"] = _gateway(form)
         tpl = _upload_path(ws_dir, "lb_tpl")
         if tpl:
             cfg["link_budget"] = {"templates": {"fwd": tpl}}
@@ -262,13 +337,14 @@ def run():
         result = _summarise(res, run_id, float(form["ci_thr"]), "\n".join(lines))
     except (ValueError, KeyError, FileNotFoundError) as e:
         error = str(e)
-    return render_template_string(PAGE, ws=ws, v=form, have=have, result=result, error=error)
+    return render_template_string(PAGE, ws=ws, v=form, have=have, result=result, error=error,
+                                  gw_bands=GW_BAND_RANGES)
 
 
 def _summarise(res: dict, run_id: str, thr: float, log: str) -> dict:
     from .excel_out import _nearest_cochannel
     labels = {"xlsx": "Excel plan", "vsdx": "Visio drawing", "png": "PNG preview",
-              "lb_FWD": "FWD link-budget import"}
+              "lb_FWD": "FWD link-budget import", "gw_png": "Gateway plan PNG"}
     files = [(labels.get(k, k), os.path.basename(p)) for k, p in res["paths"].items()]
     dirs = []
     for name, plan in res["plans"].items():
@@ -281,8 +357,34 @@ def _summarise(res: dict, run_id: str, thr: float, log: str) -> dict:
                          f"{a.f_start_ghz:.4f}", f"{a.f_stop_ghz:.4f}", f"{a.bw_mhz:g}",
                          "no overlap" if ci >= 99 else f"{ci:.2f}", _nearest_cochannel(plan, a.beam), low])
         dirs.append({"name": name, "rows": rows, "n_bad": bad, "warnings": plan.warnings})
-    return {"run": run_id, "files": files, "png": os.path.basename(res["paths"]["png"]),
-            "dirs": dirs, "thr": thr, "log": log}
+    out = {"run": run_id, "files": files, "png": os.path.basename(res["paths"]["png"]),
+           "dirs": dirs, "thr": thr, "log": log, "gw": None, "gw_png": None}
+    gp = res.get("gateway")
+    if gp:
+        out["gw_png"] = os.path.basename(res["paths"]["gw_png"]) if "gw_png" in res["paths"] else None
+        blocks = []
+        for d, fp in gp.feeders.items():
+            for x in sorted(fp.placed, key=lambda q: (q.gw, q.pol, q.f_start_ghz)):
+                blocks.append([f"{fp.link} ({d})", f"GW{x.gw}", x.pol, x.block.twta,
+                               ", ".join(f"B{b}" for b in x.block.beams), f"{x.block.width_mhz:g}",
+                               f"{x.f_start_ghz:.4f}", f"{x.f_stop_ghz:.4f}"])
+        notes = list(gp.warnings)
+        if gp.mismatched_beams:
+            notes.append("beams on different gateways in FWD and RTN: "
+                         + ", ".join(f"B{b}" for b in gp.mismatched_beams))
+        out["gw"] = {
+            "n": gp.n_active, "mode": gp.pol_mode_used, "pols": " / ".join(gp.pols_used),
+            "band": {"Ka": "Ka FSS", "QV": "Q/V"}.get(gp.cfg.band, gp.cfg.band),
+            "options": [[o["mode"], " / ".join(o["pols"]), o["n_gw"], o["n_fwd"], o["n_rtn"],
+                         f"{o['margin_mhz']:g}", "Yes" if o["mode"] == gp.pol_mode_used else ""]
+                        for o in gp.options],
+            "blocks": blocks,
+            "sites": [[s.name, s.role, f"{s.lat:.2f}", f"{s.lon:.2f}",
+                       f"B{s.nearest_beam}" if s.nearest_beam else "", f"{s.edge_distance_km:.0f}",
+                       "" if s.on_land is None else ("Yes" if s.on_land else "No")] for s in gp.sites],
+            "notes": notes,
+        }
+    return out
 
 
 @app.get("/file/<ws>/<run_id>/<name>")

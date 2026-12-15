@@ -75,7 +75,7 @@ has these settings:
 | `dedicated_bw_mhz` | Bandwidth of beams on a dedicated TWTA (default: TWTA maximum) |
 | `bw_round_mhz` | Round beam bandwidths down to a raster (0 = off) |
 | `dedicated_beams` / `shared_beams` | Optional: beam numbers that must get a dedicated / shared TWTA. Leave both empty and the tool decides |
-| `gateways` | Optional gateway rows for the drawing (display only) |
+| `gateways` | Optional gateway rows for the drawing (display only; overrides the automatic rows from the gateway plan) |
 | `pol_mode` (rtn only) | `opposite_of_fwd` (default), `same_as_fwd` or `independent` |
 
 The `analysis` section has these settings:
@@ -96,6 +96,40 @@ Beam numbering (`beam_numbering`, top level of the YAML):
 * `boresight`: keeps the file's `[Bn]` section numbers.
 
 The `Beams` sheet in the Excel output shows both numbers.
+
+## Gateway (feeder) frequency plan
+
+Tick **Gateway (feeder) frequency plan** in the browser, or add a `gateway:` section to the YAML:
+
+| Key | Meaning |
+|---|---|
+| `enabled` | `true` to plan the gateways |
+| `band` | `Ka` (FSS: uplink 27.5–30.0, downlink 17.7–20.2 GHz) or `QV` (uplink 47.2–50.2 + 50.4–51.4, downlink 37.5–42.5 GHz) |
+| `uplink_ghz` / `downlink_ghz` | Optional: override the band's default ranges (same format as `band_ghz`) |
+| `pol_mode` | `auto` (choose the optimum), `dual` (split across both polarisations) or `single` (same polarisation) |
+| `polarizations` | Gateway polarisations, e.g. `[RHCP, LHCP]` |
+| `guard_mhz` | Guard between TWTA blocks in the feeder band (default 0) |
+| `n_spare` | Spare gateways. They get a site proposal but no rows in the frequency plan (default 1) |
+| `min_separation_km` / `edge_buffer_km` | Site proposal: minimum distance between gateways (500 km) and from any user-beam contour (100 km) |
+| `candidate_sites` | Optional list of `{name, lat, lon}` to choose from instead of the automatic grid search |
+
+How it works:
+
+* **Blocks.** Each FWD/RTN TWTA becomes one block in the feeder band. A block is the full TWTA
+  channel, including the spacing between shared beams. The FWD user traffic goes on the GW uplink
+  and the RTN user traffic on the GW downlink.
+* **Packing.** Blocks are packed into (gateway, polarisation) slots inside the allowed ranges,
+  with the guard between them. The number of active gateways is the smallest that fits both
+  directions. Dual and single polarisation are both evaluated: the option with fewer gateways
+  wins, and on a tie the one with more spare spectrum. RTN blocks are kept on the gateway that
+  serves the same beams in FWD where possible. Beams that end up on different gateways are listed.
+* **Sites (when the gateway band is the user band, e.g. Ka).** Sites are proposed outside every
+  user-beam GXT contour and on land, closest to the coverage centre. Active and spare gateways
+  are kept at least `min_separation_km` apart, so they can reuse the full feeder spectrum. Check
+  terrestrial suitability (fibre, rain zone, permits) yourself.
+* **Outputs.** A `GW_Plan` sheet in the Excel file and a "Gateway Plan" page in the Visio file
+  (plus `*_gateway_plan.png`). In Ka, the gateway occupancy is also drawn on the user-beam charts
+  unless gateway rows are given by hand.
 
 ## How TWTAs are shared
 

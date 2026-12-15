@@ -125,7 +125,7 @@ def check_order(page_xml: str) -> None:
             last = r
 
 
-def write_vsdx(path: str, page: Page, page_name: str = "Frequency Plan", title: str = ""):
+def _page_xml(page: Page) -> str:
     w = _Writer()
     for it in page.items:
         if isinstance(it, Rect):
@@ -134,16 +134,34 @@ def write_vsdx(path: str, page: Page, page_name: str = "Frequency Plan", title: 
             w.text(it)
         elif isinstance(it, Line):
             w.line(it)
-    page_xml = (f"<?xml version='1.0' encoding='utf-8' ?><PageContents {NS}><Shapes>"
-                + "".join(w.out) + "</Shapes></PageContents>")
-    check_order(page_xml)
-    pages_xml = (f"<?xml version='1.0' encoding='utf-8' ?><Pages {NS}>"
-                 f"<Page ID='0' NameU='{escape(page_name)}' Name='{escape(page_name)}' ViewScale='-1' ViewCenterX='0' ViewCenterY='0'>"
-                 f"<PageSheet LineStyle='0' FillStyle='0' TextStyle='0'>"
-                 f"<Cell N='PageWidth' V='{_f(page.width)}'/><Cell N='PageHeight' V='{_f(page.height)}'/>"
-                 f"<Cell N='PageScale' V='1' U='IN_F'/><Cell N='DrawingScale' V='1' U='IN_F'/>"
-                 f"<Cell N='DrawingSizeType' V='3'/><Cell N='DrawingScaleType' V='0'/><Cell N='PrintPageOrientation' V='2'/>"
-                 f"</PageSheet><Rel r:id='rId1'/></Page></Pages>")
+    xml = (f"<?xml version='1.0' encoding='utf-8' ?><PageContents {NS}><Shapes>"
+           + "".join(w.out) + "</Shapes></PageContents>")
+    check_order(xml)
+    return xml
+
+
+def write_vsdx(path: str, page, page_name: str = "Frequency Plan", title: str = ""):
+    """page: a Page, or a list of (name, Page) for a multi-page drawing."""
+    pages = page if isinstance(page, list) else [(page_name, page)]
+    page_xmls = [_page_xml(pg) for _, pg in pages]
+    entries = []
+    for k, (name, pg) in enumerate(pages):
+        entries.append(
+            f"<Page ID='{k}' NameU='{escape(name)}' Name='{escape(name)}' ViewScale='-1' ViewCenterX='0' ViewCenterY='0'>"
+            f"<PageSheet LineStyle='0' FillStyle='0' TextStyle='0'>"
+            f"<Cell N='PageWidth' V='{_f(pg.width)}'/><Cell N='PageHeight' V='{_f(pg.height)}'/>"
+            f"<Cell N='PageScale' V='1' U='IN_F'/><Cell N='DrawingScale' V='1' U='IN_F'/>"
+            f"<Cell N='DrawingSizeType' V='3'/><Cell N='DrawingScaleType' V='0'/><Cell N='PrintPageOrientation' V='2'/>"
+            f"</PageSheet><Rel r:id='rId{k + 1}'/></Page>")
+    pages_xml = f"<?xml version='1.0' encoding='utf-8' ?><Pages {NS}>" + "".join(entries) + "</Pages>"
+    pages_rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                  '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                  + "".join(f'<Relationship Id="rId{k + 1}" Type="http://schemas.microsoft.com/visio/2010/'
+                            f'relationships/page" Target="page{k + 1}.xml"/>' for k in range(len(pages)))
+                  + "</Relationships>")
+    ct = CT.replace('<Override PartName="/visio/pages/page1.xml" ContentType="application/vnd.ms-visio.page+xml"/>',
+                    "".join(f'<Override PartName="/visio/pages/page{k + 1}.xml" '
+                            f'ContentType="application/vnd.ms-visio.page+xml"/>' for k in range(len(pages))))
     with open(os.path.join(_HERE, "resources", "document_base.xml"), encoding="utf-8") as fh:
         doc = fh.read().replace("TopPage='15'", "TopPage='0'")
     now = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -158,12 +176,13 @@ def write_vsdx(path: str, page: Page, page_name: str = "Frequency Plan", title: 
            "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\">"
            "<Application>Microsoft Visio</Application><AppVersion>16.0000</AppVersion></Properties>")
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", CT)
+        z.writestr("[Content_Types].xml", ct)
         z.writestr("_rels/.rels", RELS)
         z.writestr("docProps/core.xml", core)
         z.writestr("docProps/app.xml", app)
         z.writestr("visio/document.xml", doc)
         z.writestr("visio/_rels/document.xml.rels", DOC_RELS)
         z.writestr("visio/pages/pages.xml", pages_xml)
-        z.writestr("visio/pages/_rels/pages.xml.rels", PAGES_RELS)
-        z.writestr("visio/pages/page1.xml", page_xml)
+        z.writestr("visio/pages/_rels/pages.xml.rels", pages_rels)
+        for k, xml in enumerate(page_xmls):
+            z.writestr(f"visio/pages/page{k + 1}.xml", xml)

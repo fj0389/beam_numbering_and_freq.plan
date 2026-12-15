@@ -66,6 +66,20 @@ rtn:                              # return = user uplink
     - {name: GW1, pol: LHCP, start_ghz: 27.5, stop_ghz: 29.0}
     - {name: GW2, pol: RHCP, start_ghz: 27.5, stop_ghz: 28.9}
 
+gateway:                          # gateway (feeder link) frequency plan
+  enabled: true
+  band: Ka                       # Ka (FSS: up 27.5-30.0, down 17.7-20.2) | QV (up 47.2-50.2, 50.4-51.4; down 37.5-42.5)
+  uplink_ghz: null               # null = band default; or e.g. "27.5-29.5"
+  downlink_ghz: null
+  pol_mode: auto                 # auto: picks dual or single pol (fewest gateways) | dual | single
+  polarizations: [RHCP, LHCP]
+  guard_mhz: 0                   # guard between TWTA blocks on the feeder link
+  n_spare: 1                     # spare gateways: in the site proposal only, not in the plan
+  min_separation_km: 500         # minimum distance between gateway sites (frequency reuse)
+  edge_buffer_km: 100            # minimum distance from any user-beam contour (Ka only)
+  search_margin_deg: 6           # search area around the coverage for site proposals
+  candidate_sites: []            # optional: [{name: Riyadh, lat: 24.71, lon: 46.68}, ...]
+
 link_budget:                      # fill the link-budget import template(s)
   templates:
     fwd: fwd_user_beams_template_2.xlsx

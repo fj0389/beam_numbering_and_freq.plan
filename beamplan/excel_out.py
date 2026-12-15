@@ -160,3 +160,82 @@ def write_excel(path, plans: dict[str, DirectionPlan], beams_info, inputs: dict,
             s.oddFooter.center.text = f"Classification: {classification}"
             s.oddHeader.right.text = classification
     wb.save(path)
+
+
+def add_gateway_sheet(path: str, gp, classification: str | None = None):
+    from openpyxl import load_workbook
+    wb = load_workbook(path)
+    ws = wb.create_sheet("GW_Plan", 1)
+    band = {"Ka": "Ka FSS", "QV": "Q/V"}.get(gp.cfg.band, gp.cfg.band)
+    r = 1
+    ws.cell(r, 1, "Gateway frequency plan").font = Font(bold=True, size=13)
+    r += 1
+    info = [
+        ("Gateway band", band),
+        ("GW uplink ranges (GHz) - FWD feeder", ", ".join(f"{a:g}-{b:g}" for a, b in gp.cfg.ranges("uplink"))),
+        ("GW downlink ranges (GHz) - RTN feeder", ", ".join(f"{a:g}-{b:g}" for a, b in gp.cfg.ranges("downlink"))),
+        ("Guard between blocks (MHz)", gp.cfg.guard_mhz),
+        ("Active gateways required", gp.n_active),
+        ("Polarisation use (chosen)", f"{gp.pol_mode_used}: {' / '.join(gp.pols_used)}"),
+        ("Spare gateways (site proposal only)", gp.cfg.n_spare),
+    ]
+    for d, fp in gp.feeders.items():
+        info.append((f"Total {d} user bandwidth carried (MHz)", round(sum(x.block.width_mhz for x in fp.placed), 3)))
+    for k, v in info:
+        ws.cell(r, 1, k).font = Font(bold=True)
+        ws.cell(r, 2, v)
+        r += 1
+    for w in gp.warnings:
+        ws.cell(r, 1, f"WARNING: {w}").font = Font(bold=True, color="C00000")
+        r += 1
+    if gp.mismatched_beams:
+        ws.cell(r, 1, "Note: beams served by different gateways in FWD and RTN: "
+                + ", ".join(f"B{b}" for b in gp.mismatched_beams)).font = Font(italic=True)
+        r += 1
+
+    r += 1
+    ws.cell(r, 1, "Polarisation options compared").font = Font(bold=True)
+    _table(ws, ["Option", "Polarisations", "Gateways needed", "GWs for FWD", "GWs for RTN",
+                "Smallest spare spectrum per GW/pol (MHz)", "Chosen"],
+           [[o["mode"], " / ".join(o["pols"]), o["n_gw"], o["n_fwd"], o["n_rtn"], round(o["margin_mhz"], 1),
+             "Yes" if o["mode"] == gp.pol_mode_used else ""] for o in gp.options], start_row=r + 1)
+    r += len(gp.options) + 3
+
+    for d, fp in gp.feeders.items():
+        ws.cell(r, 1, f"{fp.link} ({d} feeder): TWTA blocks").font = Font(bold=True)
+        rows = []
+        for x in sorted(fp.placed, key=lambda q: (q.gw, gp.pols_used.index(q.pol), q.f_start_ghz)):
+            b = x.block
+            rows.append([f"GW{x.gw}", x.pol, b.twta, ", ".join(f"B{k}" for k in b.beams), b.width_mhz,
+                         round(x.f_start_ghz, 4), round(x.f_stop_ghz, 4),
+                         round(b.user_start_ghz, 4), round(b.user_stop_ghz, 4)])
+        _table(ws, ["Gateway", "Polarisation", "TWTA", "Beams", "Block BW (MHz)", "GW start (GHz)",
+                    "GW stop (GHz)", "User start (GHz)", "User stop (GHz)"], rows, start_row=r + 1)
+        r += len(rows) + 3
+
+    ws.cell(r, 1, "Beam to gateway").font = Font(bold=True)
+    beams = sorted(set(gp.beam_gw["FWD"]) | set(gp.beam_gw["RTN"]))
+    _table(ws, ["Beam", "FWD gateway", "RTN gateway"],
+           [[f"B{b}", f"GW{gp.beam_gw['FWD'][b]}" if b in gp.beam_gw["FWD"] else "-",
+             f"GW{gp.beam_gw['RTN'][b]}" if b in gp.beam_gw["RTN"] else "-"] for b in beams], start_row=r + 1)
+    r += len(beams) + 3
+
+    if gp.sites:
+        ws.cell(r, 1, "Proposed gateway sites (gateway band shares the user-beam band)").font = Font(bold=True)
+        _table(ws, ["Site", "Role", "Latitude (deg)", "Longitude (deg)", "Nearest user beam",
+                    "Distance to its outermost contour (km)", "On land", "Note"],
+               [[s.name, s.role, s.lat, s.lon, f"B{s.nearest_beam}" if s.nearest_beam else "-",
+                 s.edge_distance_km, {True: "Yes", False: "No", None: "not checked"}[s.on_land], s.note]
+                for s in gp.sites], start_row=r + 1)
+        r += len(gp.sites) + 2
+        ws.cell(r, 1, f"Sites are outside every user-beam GXT contour, at least {gp.cfg.edge_buffer_km:g} km "
+                      f"from a contour edge and {gp.cfg.min_separation_km:g} km from each other (frequency "
+                      f"reuse between gateways), closest to the coverage centre. Check terrestrial "
+                      f"suitability (fibre, rain zone, permits).").font = Font(italic=True)
+    for col, wdt in zip("ABCDEFGHI", [34, 22, 16, 22, 18, 22, 16, 16, 16]):
+        ws.column_dimensions[col].width = wdt
+    ws.freeze_panes = None
+    if classification:
+        ws.oddFooter.center.text = f"Classification: {classification}"
+        ws.oddHeader.right.text = classification
+    wb.save(path)
