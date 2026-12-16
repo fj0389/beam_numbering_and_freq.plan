@@ -7,3 +7,4 @@ examples/output/
 *.gxt
 examples/*.xlsx
 *.vsdx
+.venv/

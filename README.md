@@ -24,8 +24,10 @@ stored in this repository:
 
 ## Browser interface (recommended)
 
-On Windows, double-click **`start_web.bat`**. It installs the libraries and opens the tool in
-your browser at http://127.0.0.1:8050. You can also start it from a terminal:
+**First time? See [INSTALL.md](INSTALL.md)** for step-by-step instructions for Windows and macOS.
+
+On Windows, double-click **`start_web.bat`**; on macOS, double-click **`start_web.command`**. It installs the
+libraries and opens the tool in your browser at http://127.0.0.1:8050. You can also start it from a terminal:
 
 ```bash
 python -m beamplan.web
