@@ -96,8 +96,47 @@ Beam numbering (`beam_numbering`, top level of the YAML):
 * `contour_order` (default): beams are numbered 1..N in ascending order of their contour groups in
   the GXT file.
 * `boresight`: keeps the file's `[Bn]` section numbers.
+* `rows`: geographic rows, north to south; west to east within each row.
+* `snake`: like `rows`, but every second row runs east to west.
+* `columns`: geographic columns, west to east; north to south within each column.
+* `custom`: `beam_order: [6, 1, 2, ...]` lists the GXT `[Bn]` numbers in the wanted order (new
+  beam 1 first). Every beam must appear exactly once.
+
+The chosen numbering is used everywhere: frequency plan, Excel, Visio, link-budget file and the
+numbered contour image.
 
 The `Beams` sheet in the Excel output shows both numbers.
+
+## Numbered contour plot from your own image (PNG / JPEG)
+
+To keep the look of a SatSoft (or any other) contour plot, upload the picture in the browser, or
+add to the YAML:
+
+```yaml
+contour_image:
+  path: satsoft_fwd_contours.png
+  projection: auto          # auto | lonlat | mercator | satview
+  line_colour: coloured     # coloured | dark | any: which pixels are contour lines
+  label_format: "{n}"       # "{n}" -> 1, 2 ...; "B{n}" -> B1, B2 ...
+  label_colour: "#000000"
+  reference_points: []      # optional: [[pixel_x, pixel_y, lon, lat], ...] (at least 2)
+```
+
+How it works:
+
+* **Alignment.** The tool finds the contour lines in the picture and fits the GXT contours to
+  them. It tries a plain lon/lat map, Mercator and the satellite view (azimuth/elevation), with
+  any scale, offset and aspect ratio. It works when the picture is cropped, shows only some
+  contour levels, or has a map, grid, colour bar and annotations.
+* **If automatic alignment fails** (it reports how many GXT contour points fall on the picture's
+  lines and warns when it is unsure), give two or more reference points. In the browser, click
+  points on the alignment-check picture and type their longitude and latitude.
+* **Outputs.** `<name>_numbered_contours.png` (or `.jpg`) is your picture, unchanged, with the
+  beam numbers written at each beam centre. A beam cut off by the edge of the plot is labelled in
+  its visible part. `<name>_contour_fit_check.png` shows the GXT contours in magenta over the
+  picture, labelled "new number [GXT Bn]", so you can check the fit. The numbered picture is
+  also added to the Visio file as a "Numbered Contours" page.
+* The picture is matched against the FWD GXT file (`direction: rtn` to use the RTN one).
 
 ## Gateway (feeder) frequency plan
 

@@ -4,3 +4,5 @@ pyyaml>=6.0
 matplotlib>=3.7
 flask>=3.0
 global-land-mask
+scipy>=1.10
+pillow>=9.5

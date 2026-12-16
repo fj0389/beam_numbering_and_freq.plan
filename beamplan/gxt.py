@@ -72,9 +72,73 @@ def _point_in_polygon(x: float, y: float, px: np.ndarray, py: np.ndarray) -> boo
     return inside
 
 
-def parse_gxt(path: str, numbering: str = "contour_order") -> GxtFile:
-    """numbering: 'contour_order' (beams numbered 1..N in the order their contours appear)
-    or 'boresight' (keep the [Bn] section numbers)."""
+NUMBERING_RULES = {
+    "contour_order": "ascending contour order in the GXT file",
+    "boresight": "GXT [Bn] numbers",
+    "rows": "geographic rows: north to south, west to east in each row",
+    "snake": "geographic rows, alternating direction (snake)",
+    "columns": "geographic columns: west to east, north to south in each column",
+    "custom": "custom order of GXT [Bn] numbers",
+}
+
+
+def _beam_radius_deg(b: "Beam") -> float:
+    c = min(b.contours, key=lambda c: c.level_db)
+    return 0.25 * ((c.lon.max() - c.lon.min()) + (c.lat.max() - c.lat.min()))
+
+
+def _geo_lines(beams: list["Beam"], along: str) -> list[list["Beam"]]:
+    """Group beams into rows (along='lat') or columns (along='lon') of similar position."""
+    if not beams:
+        return []
+    tol = 0.6 * float(np.median([_beam_radius_deg(b) for b in beams]))
+    key = (lambda b: -b.lat0) if along == "lat" else (lambda b: b.lon0)
+    lines, last = [], None
+    for b in sorted(beams, key=key):
+        if last is None or key(b) - last > tol:
+            lines.append([])
+        lines[-1].append(b)
+        last = key(b)
+    return lines
+
+
+def renumber(beams: list["Beam"], rule: str, custom: list[int] | None = None) -> list["Beam"]:
+    """Renumber beams 1..N by rule (see NUMBERING_RULES); returns them sorted by new number.
+    'custom' lists GXT [Bn] numbers in the wanted order (beam 1 first)."""
+    if rule in ("rows", "snake"):
+        order = []
+        for k, row in enumerate(_geo_lines(beams, "lat")):
+            row.sort(key=lambda b: b.lon0, reverse=(rule == "snake" and k % 2 == 1))
+            order += row
+    elif rule == "columns":
+        order = []
+        for col in _geo_lines(beams, "lon"):
+            order += sorted(col, key=lambda b: -b.lat0)
+    elif rule == "custom":
+        ids = [int(x) for x in (custom or [])]
+        have = sorted(b.gxt_id for b in beams)
+        if sorted(ids) != have:
+            missing = sorted(set(have) - set(ids))
+            extra = sorted(set(ids) - set(have))
+            dup = sorted({x for x in ids if ids.count(x) > 1})
+            raise ValueError("custom beam order must list every GXT beam [B1..B%d] exactly once"
+                             % len(have) + (f"; missing {missing}" if missing else "")
+                             + (f"; not in file {extra}" if extra else "") + (f"; repeated {dup}" if dup else ""))
+        by_id = {b.gxt_id: b for b in beams}
+        order = [by_id[i] for i in ids]
+    elif rule == "boresight":
+        order = sorted(beams, key=lambda b: b.gxt_id)
+    else:
+        raise ValueError(f"unknown beam numbering '{rule}'; use one of {', '.join(NUMBERING_RULES)}")
+    for k, b in enumerate(order, 1):
+        b.number = k
+    return order
+
+
+def parse_gxt(path: str, numbering: str = "contour_order", custom_order: list[int] | None = None) -> GxtFile:
+    """numbering: one of NUMBERING_RULES. 'contour_order' numbers beams 1..N in the order their
+    contours appear; 'boresight' keeps the [Bn] section numbers; 'rows' / 'snake' / 'columns'
+    number by geographic position; 'custom' uses custom_order (GXT [Bn] numbers)."""
     sections: list[tuple[str, dict, list]] = []
     current = None
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -137,4 +201,8 @@ def parse_gxt(path: str, numbering: str = "contour_order") -> GxtFile:
         blist.sort(key=lambda b: first_contour[b.number])
         for k, b in enumerate(blist, 1):
             b.number = k
+    elif numbering in NUMBERING_RULES:
+        blist = renumber(blist, numbering, custom_order)
+    else:
+        raise ValueError(f"unknown beam numbering '{numbering}'; use one of {', '.join(NUMBERING_RULES)}")
     return GxtFile(path, header, blist)

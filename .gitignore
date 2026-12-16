@@ -8,3 +8,6 @@ examples/output/
 examples/*.xlsx
 *.vsdx
 .venv/
+examples/*.png
+examples/*.jpg
+examples/*.jpeg

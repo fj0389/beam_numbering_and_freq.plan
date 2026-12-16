@@ -6,12 +6,12 @@ import os
 import zipfile
 from xml.sax.saxutils import escape
 
-from .layout import Line, Page, Rect, Text
+from .layout import Line, Page, Picture, Rect, Text
 
 _HERE = os.path.dirname(__file__)
 
 CT = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/visio/document.xml" ContentType="application/vnd.ms-visio.drawing.main+xml"/><Override PartName="/visio/pages/pages.xml" ContentType="application/vnd.ms-visio.pages+xml"/><Override PartName="/visio/pages/page1.xml" ContentType="application/vnd.ms-visio.page+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>"""
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/visio/document.xml" ContentType="application/vnd.ms-visio.drawing.main+xml"/><Override PartName="/visio/pages/pages.xml" ContentType="application/vnd.ms-visio.pages+xml"/><Override PartName="/visio/pages/page1.xml" ContentType="application/vnd.ms-visio.page+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>"""
 
 RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>"""
@@ -39,8 +39,10 @@ class _Writer:
     def __init__(self):
         self.next_id = 1
         self.out: list[str] = []
+        self.media: list[str] = []      # image files used on this page (rId1, rId2, ...)
 
-    def _shape(self, x, y, w, h, cells: list[str], sections: list[str], text: str | None):
+    def _shape(self, x, y, w, h, cells: list[str], sections: list[str], text: str | None,
+               shape_type: str = "Shape", tail: str = ""):
         sid = self.next_id
         self.next_id += 1
         w, h = max(w, 1e-4), max(h, 1e-4)
@@ -48,9 +50,30 @@ class _Writer:
                  f"<Cell N='Width' V='{_f(w)}'/>", f"<Cell N='Height' V='{_f(h)}'/>",
                  f"<Cell N='LocPinX' V='{_f(w / 2)}' F='Width*0.5'/>",
                  f"<Cell N='LocPinY' V='{_f(h / 2)}' F='Height*0.5'/>", "<Cell N='Angle' V='0'/>"]
-        body = "".join(xform + cells + sections) + (f"<Text>{escape(text)}</Text>" if text else "")
-        self.out.append(f"<Shape ID='{sid}' Type='Shape' LineStyle='3' FillStyle='3' TextStyle='3'>"
+        body = "".join(xform + cells + sections) + (f"<Text>{escape(text)}</Text>" if text else "") + tail
+        self.out.append(f"<Shape ID='{sid}' Type='{shape_type}' LineStyle='3' FillStyle='3' TextStyle='3'>"
                         f"{body}</Shape>")
+
+    def picture(self, pic: Picture):
+        """Embedded bitmap: a Foreign shape whose ForeignData points at a media part."""
+        self.media.append(pic.path)
+        rid = f"rId{len(self.media)}"
+        comp = "JPEG" if pic.path.lower().endswith((".jpg", ".jpeg")) else "PNG"
+        cells = ["<Cell N='ImgOffsetX' V='0' F='ImgWidth*0'/>", "<Cell N='ImgOffsetY' V='0' F='ImgHeight*0'/>",
+                 f"<Cell N='ImgWidth' V='{_f(pic.w)}' F='Width*1'/>",
+                 f"<Cell N='ImgHeight' V='{_f(pic.h)}' F='Height*1'/>",
+                 "<Cell N='LinePattern' V='0'/>", "<Cell N='FillPattern' V='0'/>"]
+        sections = [
+            "<Section N='Geometry' IX='0'><Cell N='NoFill' V='0'/><Cell N='NoLine' V='1'/>"
+            "<Cell N='NoShow' V='0'/><Cell N='NoSnap' V='0'/><Cell N='NoQuickDrag' V='0'/>"
+            "<Row T='RelMoveTo' IX='1'><Cell N='X' V='0'/><Cell N='Y' V='0'/></Row>"
+            "<Row T='RelLineTo' IX='2'><Cell N='X' V='1'/><Cell N='Y' V='0'/></Row>"
+            "<Row T='RelLineTo' IX='3'><Cell N='X' V='1'/><Cell N='Y' V='1'/></Row>"
+            "<Row T='RelLineTo' IX='4'><Cell N='X' V='0'/><Cell N='Y' V='1'/></Row>"
+            "<Row T='RelLineTo' IX='5'><Cell N='X' V='0'/><Cell N='Y' V='0'/></Row></Section>"]
+        tail = (f"<ForeignData ForeignType='Bitmap' CompressionType='{comp}'>"
+                f"<Rel r:id='{rid}'/></ForeignData>")
+        self._shape(pic.x, pic.y, pic.w, pic.h, cells, sections, None, "Foreign", tail)
 
     @staticmethod
     def _text_parts(size_pt, color, align="center", bold=False):
@@ -115,20 +138,23 @@ def check_order(page_xml: str) -> None:
     """Raise if any shape breaks Visio's Cell* -> Section* -> Text order."""
     import xml.etree.ElementTree as ET
     ns = "{http://schemas.microsoft.com/office/visio/2012/main}"
-    rank = {f"{ns}Cell": 0, f"{ns}Trigger": 1, f"{ns}Section": 2, f"{ns}Text": 3}
+    rank = {f"{ns}Cell": 0, f"{ns}Trigger": 1, f"{ns}Section": 2, f"{ns}Text": 3,
+            f"{ns}Data1": 4, f"{ns}Data2": 5, f"{ns}Data3": 6, f"{ns}ForeignData": 7, f"{ns}Shapes": 8}
     for shp in ET.fromstring(page_xml.encode()).iter(f"{ns}Shape"):
         last = -1
         for child in shp:
-            r = rank.get(child.tag, 4)
+            r = rank.get(child.tag, 9)
             if r < last:
                 raise ValueError(f"Visio shape {shp.get('ID')}: {child.tag} out of order")
             last = r
 
 
-def _page_xml(page: Page) -> str:
+def _page_xml(page: Page) -> tuple[str, list[str]]:
     w = _Writer()
     for it in page.items:
-        if isinstance(it, Rect):
+        if isinstance(it, Picture):
+            w.picture(it)
+        elif isinstance(it, Rect):
             w.rect(it)
         elif isinstance(it, Text):
             w.text(it)
@@ -137,13 +163,14 @@ def _page_xml(page: Page) -> str:
     xml = (f"<?xml version='1.0' encoding='utf-8' ?><PageContents {NS}><Shapes>"
            + "".join(w.out) + "</Shapes></PageContents>")
     check_order(xml)
-    return xml
+    return xml, w.media
 
 
 def write_vsdx(path: str, page, page_name: str = "Frequency Plan", title: str = ""):
     """page: a Page, or a list of (name, Page) for a multi-page drawing."""
     pages = page if isinstance(page, list) else [(page_name, page)]
-    page_xmls = [_page_xml(pg) for _, pg in pages]
+    built = [_page_xml(pg) for _, pg in pages]
+    page_xmls = [x for x, _ in built]
     entries = []
     for k, (name, pg) in enumerate(pages):
         entries.append(
@@ -184,5 +211,21 @@ def write_vsdx(path: str, page, page_name: str = "Frequency Plan", title: str = 
         z.writestr("visio/_rels/document.xml.rels", DOC_RELS)
         z.writestr("visio/pages/pages.xml", pages_xml)
         z.writestr("visio/pages/_rels/pages.xml.rels", pages_rels)
-        for k, xml in enumerate(page_xmls):
+        n_media = 0
+        for k, (xml, media) in enumerate(built):
             z.writestr(f"visio/pages/page{k + 1}.xml", xml)
+            if not media:
+                continue
+            rels = []
+            for j, src in enumerate(media, 1):
+                n_media += 1
+                ext = "jpeg" if src.lower().endswith((".jpg", ".jpeg")) else "png"
+                name = f"image{n_media}.{ext}"
+                with open(src, "rb") as fh:
+                    z.writestr(f"visio/media/{name}", fh.read())
+                rels.append(f'<Relationship Id="rId{j}" Type="http://schemas.openxmlformats.org/'
+                            f'officeDocument/2006/relationships/image" Target="../media/{name}"/>')
+            z.writestr(f"visio/pages/_rels/page{k + 1}.xml.rels",
+                       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                       + "".join(rels) + "</Relationships>")

@@ -82,6 +82,8 @@ Open the folder and **double-click `start_web.command`**.
 1. Upload the FWD (TX) and RTN (RX) GXT files, and optionally the link-budget import template.
 2. Enter the allowed frequency ranges and the payload parameters (polarisations, TWTAs, TWTA
    maximum bandwidth, spacing between shared beams). Optionally tick the gateway plan.
+   Optionally upload a contour plot picture (PNG / JPEG, e.g. from SatSoft) to get it back with the
+   beam numbers written on it.
 3. Click **Run analysis**. Results appear on the right, with download buttons for the Excel,
    Visio and PNG files.
 

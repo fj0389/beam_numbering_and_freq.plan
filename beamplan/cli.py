@@ -12,8 +12,9 @@ import yaml
 from .ci import AggregateCI, build_grid, pairwise_ci, separation_matrix
 from .excel_out import add_gateway_sheet, write_excel
 from .gateway import GwConfig, plan_feeders, propose_sites
+from .contour_image import number_image
 from .gxt import parse_gxt
-from .layout import build_gw_page, build_page
+from .layout import build_image_page, build_gw_page, build_page
 from .lb_export import fill_template
 from .planner import DirectionConfig, optimise
 from .preview_out import write_preview
@@ -113,16 +114,17 @@ def run_config(cfg: dict, base: str, out_dir: str | None = None, quiet: bool = F
 
     gxt_cfg = cfg["gxt"] if isinstance(cfg["gxt"], dict) else {"fwd": cfg["gxt"], "rtn": cfg["gxt"]}
     directions = [d for d in ("fwd", "rtn") if d in cfg]
-    plans, files, beams_info, peaks, beams_by_dir = {}, {}, None, {}, {}
+    plans, files, beams_info, peaks, beams_by_dir, sat_lons = {}, {}, None, {}, {}, {}
     for d in directions:
         path = rel(gxt_cfg.get(d) or gxt_cfg.get("fwd") or gxt_cfg.get("rtn"))
         files[d] = path
-        gxt = parse_gxt(path, numbering)
+        gxt = parse_gxt(path, numbering, cfg.get("beam_order"))
         if beams_info is None or d == "fwd":
             beams_info = gxt.beams
         sat_lon = cfg.get("satellite_longitude") or gxt.sat_longitude
         if sat_lon is None:
             raise ValueError("satellite_longitude missing in config and GXT header")
+        sat_lons[d.upper()] = float(sat_lon)
         D = d.upper()
         log(f"[{D}] {os.path.basename(path)}: {len(gxt.beams)} beams, satellite {sat_lon} E")
         t0 = time.time()
@@ -227,6 +229,20 @@ def run_config(cfg: dict, base: str, out_dir: str | None = None, quiet: bool = F
         add_gateway_sheet(paths["xlsx"], gp, classification)
         paths["gw_png"] = os.path.join(out_dir, f"{stem}_gateway_plan.png")
         write_preview(paths["gw_png"], gw_page)
+    ci = cfg.get("contour_image") or {}
+    img_res = None
+    if ci.get("path"):
+        sat = cfg.get("satellite_longitude") or sat_lons.get("FWD") or next(iter(sat_lons.values()))
+        img_beams = beams_by_dir.get(ci.get("direction", "FWD").upper()) or beams_info
+        img_res = number_image(rel(ci["path"]), img_beams, float(sat), out_dir, stem, ci, log)
+        paths.update({f"img_{k}": v for k, v in img_res["paths"].items()})
+        fit = img_res["fit"]
+        note = (f"Beam numbers ({numbering}) on the supplied contour plot; {fit.method} alignment, "
+                f"projection {fit.projection}"
+                + (f", {fit.match_fraction:.0%} of GXT contour points matched" if fit.method == "auto" else ""))
+        pages.append(("Numbered Contours",
+                      build_image_page(img_res["paths"].get("numbered_png", img_res["paths"]["numbered"]),
+                                       title + " - numbered beam contours", note)))
     write_vsdx(paths["vsdx"], pages, title=title)
     write_preview(paths["png"], page)
     lb = cfg.get("link_budget") or {}
@@ -239,7 +255,7 @@ def run_config(cfg: dict, base: str, out_dir: str | None = None, quiet: bool = F
         paths[f"lb_{D}"] = p
     for k, p in paths.items():
         log(f"wrote {p}")
-    return {"plans": plans, "paths": paths, "gateway": gp}
+    return {"plans": plans, "paths": paths, "gateway": gp, "image": img_res}
 
 
 def main(argv=None):

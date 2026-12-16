@@ -17,6 +17,8 @@ from flask import Flask, abort, render_template_string, request, send_from_direc
 from werkzeug.utils import secure_filename
 
 from .cli import parse_ranges, run_config
+from .contour_image import PROJECTIONS
+from .gxt import NUMBERING_RULES
 
 WORK_ROOT = os.path.join(os.path.expanduser("~"), ".beamplan_web")
 
@@ -24,6 +26,13 @@ DEFAULTS = {
     "project": "Multibeam frequency plan",
     "sat_lon": "",
     "numbering": "contour_order",
+    "beam_order": "",
+    "img_use": "on",
+    "img_projection": "auto",
+    "img_lines": "coloured",
+    "img_label": "{n}",
+    "img_colour": "#000000",
+    "img_refs": "",
     "cov_level": "-5",
     "cov_mode": "contour",
     "ci_thr": "20",
@@ -86,13 +95,16 @@ PAGE = r"""<!DOCTYPE html>
  <label><span></span><small>{% if have.rtn_gxt %}using previous upload: {{have.rtn_gxt}}{% else %}empty = use the FWD file{% endif %}</small></label>
  <label>Link-budget import template (optional)<input type="file" name="lb_tpl" accept=".xlsx"></label>
  {% if have.lb_tpl %}<label><span></span><small>using previous upload: {{have.lb_tpl}}</small></label>{% endif %}
+ <label>Contour plot image (optional)<input type="file" name="img" accept=".png,.jpg,.jpeg"></label>
+ <label><span></span><small>PNG / JPEG, e.g. exported from SatSoft: the tool writes the beam numbers on it.
+ {% if have.img %}Using previous upload: {{have.img}} <input type="checkbox" name="img_use" {{'checked' if v.img_use}}> use it{% endif %}</small></label>
 </fieldset>
 <fieldset><legend>General</legend>
  <label>Project name<input type="text" name="project" value="{{v.project}}"></label>
  <label>Satellite longitude (°E)<input type="text" name="sat_lon" value="{{v.sat_lon}}" placeholder="from GXT file"></label>
  <label>Beam numbering<select name="numbering">
-  <option value="contour_order" {{'selected' if v.numbering=='contour_order'}}>ascending contour order in GXT</option>
-  <option value="boresight" {{'selected' if v.numbering=='boresight'}}>GXT [Bn] numbers</option></select></label>
+  {% for k, t in numbering_rules.items() %}<option value="{{k}}" {{'selected' if v.numbering==k}}>{{t}}</option>{% endfor %}</select></label>
+ <label>Custom order (GXT [Bn] numbers)<input type="text" name="beam_order" value="{{v.beam_order}}" placeholder="only for custom order"><small>new beam 1 first, e.g. 6, 1, 2, 7, 11, …</small></label>
  <label>Edge of coverage (dB rel. peak)<input type="number" step="0.5" name="cov_level" value="{{v.cov_level}}"></label>
  <label>Coverage definition<select name="cov_mode">
   <option value="contour" {{'selected' if v.cov_mode=='contour'}}>inside the EOC contour</option>
@@ -126,6 +138,20 @@ PAGE = r"""<!DOCTYPE html>
 </fieldset>
 {% endfor %}
 </div>
+<fieldset><legend>Contour plot image (numbering on your own picture)</legend>
+ <label>Picture projection<select name="img_projection">
+  <option value="auto" {{'selected' if v.img_projection=='auto'}}>auto-detect</option>
+  {% for k, t in projections.items() %}<option value="{{k}}" {{'selected' if v.img_projection==k}}>{{t}}</option>{% endfor %}</select></label>
+ <label>Contour line colour<select name="img_lines">
+  <option value="coloured" {{'selected' if v.img_lines=='coloured'}}>coloured lines</option>
+  <option value="dark" {{'selected' if v.img_lines=='dark'}}>black / dark lines</option>
+  <option value="any" {{'selected' if v.img_lines=='any'}}>any</option></select></label>
+ <label>Label<select name="img_label">
+  <option value="{n}" {{'selected' if v.img_label=='{n}'}}>1, 2, 3 …</option>
+  <option value="B{n}" {{'selected' if v.img_label=='B{n}'}}>B1, B2, B3 …</option></select></label>
+ <label>Label colour<input type="color" name="img_colour" value="{{v.img_colour}}"></label>
+ <label>Reference points (optional)<input type="text" id="img_refs" name="img_refs" value="{{v.img_refs}}" placeholder="automatic alignment"><small>only if automatic alignment fails: "pixel x, pixel y, lon, lat" separated by ";" (at least 2), or click points on the alignment-check picture in the results. With reference points, "auto-detect" means a lon/lat map: choose the projection if it is not one</small></label>
+</fieldset>
 <fieldset><legend>Gateway (feeder) frequency plan <input type="checkbox" name="gw_enabled" {{'checked' if v.gw_enabled}}></legend>
  <label>Gateway band<select name="gw_band" id="gw_band" onchange="gwBand(this.value)">
   <option value="Ka" {{'selected' if v.gw_band=='Ka'}}>Ka FSS</option>
@@ -149,6 +175,18 @@ PAGE = r"""<!DOCTYPE html>
 </fieldset>
 <script>
 const GW_BANDS = {{gw_bands|tojson}};
+document.addEventListener('click', function (e) {
+  const t = e.target;
+  if (!t.classList || !t.classList.contains('pick')) return;
+  const r = t.getBoundingClientRect();
+  const x = Math.round((e.clientX - r.left) * t.naturalWidth / r.width);
+  const y = Math.round((e.clientY - r.top) * t.naturalHeight / r.height);
+  const ll = prompt('Pixel ' + x + ', ' + y + ' of the picture. Longitude and latitude of this point (e.g. 45, 30):');
+  if (!ll) return;
+  const f = document.getElementById('img_refs');
+  f.value = (f.value.trim() ? f.value.trim() + '; ' : '') + x + ', ' + y + ', ' + ll.replace(/\s+/g, ' ').trim();
+  f.scrollIntoView({behavior: 'smooth', block: 'center'});
+});
 function gwBand(b){document.getElementById('gw_up').value=GW_BANDS[b][0];document.getElementById('gw_down').value=GW_BANDS[b][1];}
 </script>
 <button id="go" type="submit">Run analysis</button>
@@ -178,6 +216,15 @@ function gwBand(b){document.getElementById('gw_up').value=GW_BANDS[b][0];documen
  {% endif %}
  <img src="/file/{{ws}}/{{result.run}}/{{result.png}}" alt="frequency plan preview">
  {% if result.gw_png %}<img src="/file/{{ws}}/{{result.run}}/{{result.gw_png}}" alt="gateway plan preview">{% endif %}
+ {% if result.img %}{% set im = result.img %}
+  <h3>Numbered contour plot: {% if im.ok %}<span class="ok">{{im.summary}}</span>{% else %}<span class="bad">{{im.summary}}</span>{% endif %}</h3>
+  {% for w in im.warnings %}<div class="bad">⚠ {{w}}</div>{% endfor %}
+  <img src="/file/{{ws}}/{{result.run}}/{{im.numbered}}" alt="numbered contour plot">
+  <p>Alignment check (magenta = GXT contours, label = new number [GXT Bn]). If the magenta lines do not sit on the
+  picture's contours, click two or more points on it whose longitude / latitude you know (e.g. grid crossings),
+  then run again.</p>
+  <img class="pick" src="/file/{{ws}}/{{result.run}}/{{im.check}}" alt="alignment check" title="click to add a reference point">
+ {% endif %}
  <pre>{{result.log}}</pre>
 {% elif not error %}
  <p>Upload the GXT file(s), set the allowed frequency ranges and payload parameters, then press <b>Run analysis</b>.</p>
@@ -198,7 +245,7 @@ def _ws_dir(ws: str) -> str:
 
 def _have(ws_dir: str) -> dict:
     out = {}
-    for key in ("fwd_gxt", "rtn_gxt", "lb_tpl"):
+    for key in ("fwd_gxt", "rtn_gxt", "lb_tpl", "img"):
         marker = os.path.join(ws_dir, key + ".name")
         if os.path.exists(marker):
             with open(marker, encoding="utf-8") as fh:
@@ -270,6 +317,20 @@ def _sites(text: str) -> list[dict]:
     return out
 
 
+def _refs(text: str) -> list[list[float]]:
+    out = []
+    for part in (text or "").split(";"):
+        if not part.strip():
+            continue
+        v = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", part)]
+        if len(v) != 4:
+            raise ValueError(f"reference point '{part.strip()}': write pixel x, pixel y, lon, lat")
+        out.append(v)
+    if len(out) == 1:
+        raise ValueError("give at least two reference points (or none for automatic alignment)")
+    return out
+
+
 def _gateway(f) -> dict:
     parse_ranges(f["gw_up"])
     parse_ranges(f["gw_down"])
@@ -283,7 +344,8 @@ def _gateway(f) -> dict:
 @app.get("/")
 def index():
     ws = secrets.token_urlsafe(12)
-    return render_template_string(PAGE, ws=ws, v=DEFAULTS, have={}, result=None, error=None, gw_bands=GW_BAND_RANGES)
+    return render_template_string(PAGE, ws=ws, v=DEFAULTS, have={}, result=None, error=None, gw_bands=GW_BAND_RANGES,
+                                  numbering_rules=NUMBERING_RULES, projections=PROJECTIONS)
 
 
 @app.post("/run")
@@ -294,8 +356,10 @@ def run():
     form = {k: request.form.get(k, "") for k in DEFAULTS}
     form["rtn_enabled"] = "on" if request.form.get("rtn_enabled") else ""
     form["gw_enabled"] = "on" if request.form.get("gw_enabled") else ""
+    form["img_use"] = "on" if request.form.get("img_use") or (request.files.get("img") and
+                                                              request.files["img"].filename) else ""
 
-    for key in ("fwd_gxt", "rtn_gxt", "lb_tpl"):
+    for key in ("fwd_gxt", "rtn_gxt", "lb_tpl", "img"):
         fs = request.files.get(key)
         if fs and fs.filename:
             name = secure_filename(fs.filename) or key
@@ -314,6 +378,7 @@ def run():
             "gxt": {"fwd": fwd_gxt, "rtn": rtn_gxt},
             "satellite_longitude": float(form["sat_lon"]) if form["sat_lon"].strip() else None,
             "beam_numbering": form["numbering"],
+            "beam_order": _nums(form["beam_order"]) if form["numbering"] == "custom" else None,
             "analysis": {"coverage_level_db": float(form["cov_level"]), "coverage_mode": form["cov_mode"],
                          "ci_threshold_db": float(form["ci_thr"]), "sidelobe_floor_db": None,
                          "grid_step_deg": 0.05},
@@ -325,6 +390,12 @@ def run():
         if form["rtn_enabled"]:
             cfg["rtn"] = _direction(form, "rtn")
             cfg["rtn"]["pol_mode"] = form["rtn_pol_mode"]
+        img = _upload_path(ws_dir, "img")
+        if img and form["img_use"]:
+            cfg["contour_image"] = {"path": img, "projection": form["img_projection"],
+                                    "line_colour": form["img_lines"], "label_format": form["img_label"],
+                                    "label_colour": form["img_colour"] or "#000000",
+                                    "reference_points": _refs(form["img_refs"])}
         if form["gw_enabled"]:
             cfg["gateway"] = _gateway(form)
         tpl = _upload_path(ws_dir, "lb_tpl")
@@ -338,14 +409,15 @@ def run():
     except (ValueError, KeyError, FileNotFoundError) as e:
         error = str(e)
     return render_template_string(PAGE, ws=ws, v=form, have=have, result=result, error=error,
-                                  gw_bands=GW_BAND_RANGES)
+                                  gw_bands=GW_BAND_RANGES, numbering_rules=NUMBERING_RULES, projections=PROJECTIONS)
 
 
 def _summarise(res: dict, run_id: str, thr: float, log: str) -> dict:
     from .excel_out import _nearest_cochannel
     labels = {"xlsx": "Excel plan", "vsdx": "Visio drawing", "png": "PNG preview",
-              "lb_FWD": "FWD link-budget import", "gw_png": "Gateway plan PNG"}
-    files = [(labels.get(k, k), os.path.basename(p)) for k, p in res["paths"].items()]
+              "lb_FWD": "FWD link-budget import", "gw_png": "Gateway plan PNG",
+              "img_numbered": "Numbered contour plot", "img_check": "Alignment check"}
+    files = [(labels.get(k, k), os.path.basename(p)) for k, p in res["paths"].items() if k != "img_numbered_png"]
     dirs = []
     for name, plan in res["plans"].items():
         rows, bad = [], 0
@@ -358,7 +430,19 @@ def _summarise(res: dict, run_id: str, thr: float, log: str) -> dict:
                          "no overlap" if ci >= 99 else f"{ci:.2f}", _nearest_cochannel(plan, a.beam), low])
         dirs.append({"name": name, "rows": rows, "n_bad": bad, "warnings": plan.warnings})
     out = {"run": run_id, "files": files, "png": os.path.basename(res["paths"]["png"]),
-           "dirs": dirs, "thr": thr, "log": log, "gw": None, "gw_png": None}
+           "dirs": dirs, "thr": thr, "log": log, "gw": None, "gw_png": None, "img": None}
+    ir = res.get("image")
+    if ir:
+        fit = ir["fit"]
+        out["img"] = {
+            "numbered": os.path.basename(ir["paths"]["numbered"]),
+            "check": os.path.basename(ir["paths"]["check"]), "ok": fit.ok, "warnings": fit.warnings,
+            "summary": (f"automatic alignment, {PROJECTIONS[fit.projection]}, "
+                        f"{fit.match_fraction:.0%} of GXT contour points on the picture's lines"
+                        if fit.method == "auto" else
+                        f"aligned with reference points, {PROJECTIONS[fit.projection]}"
+                        + (f", residual {fit.median_px:.1f} px" if fit.median_px == fit.median_px else "")),
+        }
     gp = res.get("gateway")
     if gp:
         out["gw_png"] = os.path.basename(res["paths"]["gw_png"]) if "gw_png" in res["paths"] else None
@@ -392,7 +476,7 @@ def file(ws, run_id, name):
     if not re.fullmatch(r"run\d+", run_id):
         abort(404)
     return send_from_directory(os.path.join(_ws_dir(ws), run_id), name,
-                               as_attachment=not name.endswith(".png"))
+                               as_attachment=not name.lower().endswith((".png", ".jpg", ".jpeg")))
 
 
 def main(host: str = "127.0.0.1", port: int = 8050, open_browser: bool = True):

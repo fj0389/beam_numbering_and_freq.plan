@@ -58,6 +58,15 @@ class Line:
 
 
 @dataclass
+class Picture:
+    x: float
+    y: float
+    w: float
+    h: float
+    path: str                  # PNG or JPEG file embedded as-is
+
+
+@dataclass
 class Page:
     width: float
     height: float
@@ -312,3 +321,19 @@ def _site_map(page: Page, gp, beams, x0, y0, w, h):
     page.items.append(Rect(ox + 1.3, oy - 0.36, 0.12, 0.12, "#ED7D31", "#000000"))
     page.items.append(Text(ox + 1.47, oy - 0.38, 1.0, 0.16, "spare gateway", 7, "left"))
     page.items.append(Text(ox + 2.6, oy - 0.38, 2.6, 0.16, "grey: outermost user-beam contours", 7, "left"))
+
+
+def build_image_page(image_path: str, title: str, note: str = "") -> Page:
+    """A page holding one picture (e.g. the numbered contour plot), scaled to fit."""
+    from PIL import Image as _Im
+    with _Im.open(image_path) as im:
+        iw, ih = im.size
+    page = Page(17.0, 11.0)
+    page.items.append(Text(0.3, 10.45, 16.4, 0.35, title, 14, "left", bold=True))
+    if note:
+        page.items.append(Text(0.3, 10.15, 16.4, 0.22, note, 9, "left"))
+    box_w, box_h = 16.4, 9.6
+    k = min(box_w / iw, box_h / ih)
+    w, h = iw * k, ih * k
+    page.items.append(Picture(0.3 + (box_w - w) / 2, 0.3 + (box_h - h) / 2, w, h, image_path))
+    return page

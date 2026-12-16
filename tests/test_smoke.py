@@ -140,3 +140,88 @@ def test_gateway_plan(tmp_path):
     cfg["gateway"]["uplink_ghz"] = "27.5-28.0"
     with pytest.raises(ValueError):
         run_config(cfg, base, str(tmp_path / "x"), quiet=True)
+
+
+def _synthetic_plot(path, beams, levels=(-3.0, -5.0), xlim=None, aspect="auto"):
+    """A SatSoft-like lon/lat contour plot; returns pixel params (ax, bx, ay, by) of the truth."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(figsize=(10, 7), dpi=100)
+    ax.set_facecolor("#CFE8FF")
+    for b in beams:
+        for c in b.contours:
+            if c.level_db in levels:
+                ax.plot(np.r_[c.lon, c.lon[:1]], np.r_[c.lat, c.lat[:1]],
+                        color={-3.0: "#00A000", -5.0: "#0000FF"}.get(c.level_db, "#CC00CC"), lw=1.2)
+        ax.text(b.lon0 + 1, b.lat0 + 1.2, "46.1", color="red", fontsize=7)
+    ax.grid(color="#BBBBBB")
+    ax.set_aspect(aspect)
+    if xlim:
+        ax.set_xlim(*xlim)
+    fig.canvas.draw()
+    H = fig.canvas.get_width_height()[1]
+    p0, p1 = ax.transData.transform((40, 25)), ax.transData.transform((50, 35))
+    axp = (p1[0] - p0[0]) / 10
+    ayp = -(p1[1] - p0[1]) / 10
+    truth = (axp, p0[0] - axp * 40, ayp, (H - p0[1]) - ayp * 25)
+    fig.savefig(path)
+    plt.close(fig)
+    return truth
+
+
+def test_numbering_rules():
+    from beamplan.gxt import renumber
+    g = parse_gxt(TX, "rows")
+    lats = [b.lat0 for b in g.beams]
+    assert lats[0] > lats[-1] and g.beams[0].lon0 < g.beams[1].lon0     # north first, west to east
+    order = [b.gxt_id for b in parse_gxt(TX, "boresight").beams][::-1]
+    g = parse_gxt(TX, "custom", order)
+    assert [b.gxt_id for b in g.beams] == order
+    with pytest.raises(ValueError):
+        renumber(g.beams, "custom", order[:-1])
+
+
+@pytest.mark.parametrize("xlim,aspect", [(None, "equal"), ((38, 58), "auto")])
+def test_contour_image_auto(tmp_path, xlim, aspect):
+    from beamplan.contour_image import number_image
+    g = parse_gxt(TX, "rows")
+    img = tmp_path / "plot.png"
+    ax, bx, ay, by = _synthetic_plot(str(img), g.beams, xlim=xlim, aspect=aspect)
+    r = number_image(str(img), g.beams, 46.0, str(tmp_path), "t", {})
+    fit = r["fit"]
+    assert fit.ok and fit.projection in ("lonlat", "mercator")
+    for b in g.beams:                    # boresights land within 3 px of the truth
+        if xlim and not (xlim[0] < b.lon0 < xlim[1]):
+            continue
+        from beamplan.contour_image import project, _to_px
+        u, v = project(b.lon0, b.lat0, fit.projection, 46.0)
+        x, y = _to_px(u, v, fit.params)
+        assert abs(x - (ax * b.lon0 + bx)) < 3 and abs(y - (ay * b.lat0 + by)) < 3
+    assert os.path.getsize(r["paths"]["numbered"]) > 0 and os.path.getsize(r["paths"]["check"]) > 0
+
+
+def test_contour_image_manual_and_visio(tmp_path):
+    import yaml
+    from beamplan.cli import run_config
+    g = parse_gxt(TX, "rows")
+    img = tmp_path / "plot.png"
+    ax, bx, ay, by = _synthetic_plot(str(img), g.beams, aspect="equal")
+    refs = [[ax * lo + bx, ay * la + by, lo, la] for lo, la in ((36, 20), (60, 36))]
+    cfg = yaml.safe_load(open(CFG))
+    cfg["link_budget"]["templates"] = {}
+    cfg["optimiser"] = {"iterations": 200, "restarts": 1, "seed": 1}
+    cfg["beam_numbering"] = "snake"
+    cfg["gateway"] = {"enabled": False}
+    cfg["contour_image"] = {"path": str(img), "projection": "lonlat", "reference_points": refs}
+    r = run_config(cfg, os.path.dirname(os.path.abspath(CFG)), str(tmp_path / "out"), quiet=True)
+    assert r["image"]["fit"].method == "manual"
+    z = zipfile.ZipFile(r["paths"]["vsdx"])
+    names = z.namelist()
+    assert "visio/media/image1.png" in names
+    from beamplan.visio_out import check_order
+    rels = [n for n in names if n.startswith("visio/pages/_rels/page") and n != "visio/pages/_rels/pages.xml.rels"]
+    assert len(rels) == 1 and "relationships/image" in z.read(rels[0]).decode()
+    xml = z.read(rels[0].replace("_rels/", "").replace(".rels", "")).decode()
+    check_order(xml)
+    assert "ForeignData" in xml
