@@ -79,7 +79,28 @@ def _dir_cfg(name: str, d: dict) -> DirectionConfig:
         shared_beams=[int(b) for b in d.get("shared_beams", []) or []],
         shared_bw_mode=d.get("shared_bw_mode", "equal"),
         shared_bw_mhz=d.get("shared_bw_mhz"),
+        n_dedicated=None if d.get("dedicated_twtas") in (None, "") else int(d["dedicated_twtas"]),
+        beams_per_shared=None if d.get("beams_per_shared_twta") in (None, "") else int(d["beams_per_shared_twta"]),
+        beam_bw_mhz=parse_beam_bw(d.get("beam_bw_mhz")),
         segments=segs)
+
+
+def parse_beam_bw(v) -> dict[int, float]:
+    """Per-beam bandwidths: {3: 300, 7: 200} or the text '3=300, B7=200' / '3:300; 7:200'."""
+    if not v:
+        return {}
+    if isinstance(v, dict):
+        return {int(str(k).upper().lstrip("B")): float(x) for k, x in v.items()}
+    out = {}
+    for part in re.split(r"[;,\n]+", str(v)):
+        part = part.strip()
+        if not part:
+            continue
+        m = re.fullmatch(r"[Bb]?\s*(\d+)\s*[=:]\s*(\d+(?:\.\d+)?)", part)
+        if not m:
+            raise ValueError(f"cannot read per-beam bandwidth '{part}'; write e.g. 3=300, 7=200")
+        out[int(m.group(1))] = float(m.group(2))
+    return out
 
 
 def run(config_path: str, out_dir: str | None = None, quiet: bool = False) -> dict:
@@ -147,14 +168,19 @@ def run_config(cfg: dict, base: str, out_dir: str | None = None, quiet: bool = F
         beams_by_dir[D] = gxt.beams
         peaks[D] = {b.number: b.peak_db for b in gxt.beams}
         plan = optimise(dcfg, numbers, agg_fast, xpd, iters, restarts, seed, agg_full,
-                        separation_matrix(grid))
+                        separation_matrix(grid), thr)
         plans[D] = plan
         worst = min(plan.ci_agg.values())
         wtxt = (f"{worst:.2f} dB" if worst < 99 else "no co-channel overlap within the GXT contours")
         log(f"[{D}] optimised in {time.time() - t0:.1f}s: worst aggregate C/I {wtxt}"
             f" ({sum(v < thr for v in plan.ci_agg.values())} beams below {thr} dB)")
+        for note in plan.notes:
+            log(f"[{D}] {note}")
         for w in plan.warnings:
             log(f"[{D}] WARNING: {w}")
+        for sg in plan.suggestions:
+            log(f"[{D}] suggestion B{sg['beam']}: {sg['action']} (C/I {sg['ci_db']:.1f} dB"
+                + (f" -> {sg['new_ci_db']:.1f} dB" if sg["new_ci_db"] is not None else "") + ")")
 
     out_dir = out_dir or rel(out.get("dir", "output"))
     os.makedirs(out_dir, exist_ok=True)

@@ -31,6 +31,8 @@ def write_preview(path: str, page: Page, dpi: int = 150):
             ax.imshow(plt.imread(it.path), extent=(it.x, it.x + it.w, it.y, it.y + it.h), zorder=z, aspect="auto")
         elif isinstance(it, Line):
             pts = list(it.pts) + ([it.pts[0]] if it.closed else [])
+            if it.fill and it.closed:
+                ax.fill([p[0] for p in pts], [p[1] for p in pts], color=it.fill, zorder=z - 0.1, linewidth=0)
             ax.plot([p[0] for p in pts], [p[1] for p in pts], color=it.color, linewidth=it.weight_pt, zorder=z)
     ax.set_xlim(0, page.width)
     ax.set_ylim(0, page.height)

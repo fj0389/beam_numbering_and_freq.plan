@@ -118,9 +118,11 @@ class _Writer:
         ys = [p[1] for p in ln.pts]
         x0, y0 = min(xs), min(ys)
         w, h = max(xs) - x0, max(ys) - y0
+        filled = bool(ln.fill and ln.closed)
         cells = [f"<Cell N='LineWeight' V='{_pt(ln.weight_pt)}' U='PT'/>",
-                 f"<Cell N='LineColor' V='{ln.color}'/>", "<Cell N='LinePattern' V='1'/>",
-                 "<Cell N='FillPattern' V='0'/>"]
+                 f"<Cell N='LineColor' V='{ln.color}'/>", "<Cell N='LinePattern' V='1'/>"]
+        cells += ([f"<Cell N='FillForegnd' V='{ln.fill}'/>", "<Cell N='FillPattern' V='1'/>"] if filled
+                  else ["<Cell N='FillPattern' V='0'/>"])
         pts = list(ln.pts) + ([ln.pts[0]] if ln.closed else [])
         ww, hh = max(w, 1e-4), max(h, 1e-4)
         rows = "".join(
@@ -128,7 +130,7 @@ class _Writer:
             f"<Cell N='X' V='{_f(x - x0)}' F='Width*{_f((x - x0) / ww)}'/>"
             f"<Cell N='Y' V='{_f(y - y0)}' F='Height*{_f((y - y0) / hh)}'/></Row>"
             for i, (x, y) in enumerate(pts, 1))
-        sections = ["<Section N='Geometry' IX='0'><Cell N='NoFill' V='1'/><Cell N='NoLine' V='0'/>"
+        sections = [f"<Section N='Geometry' IX='0'><Cell N='NoFill' V='{0 if filled else 1}'/><Cell N='NoLine' V='0'/>"
                     "<Cell N='NoShow' V='0'/><Cell N='NoSnap' V='0'/><Cell N='NoQuickDrag' V='0'/>"
                     f"{rows}</Section>"]
         self._shape(x0, y0, w, h, cells, sections, None)

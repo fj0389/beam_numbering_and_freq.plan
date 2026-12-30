@@ -77,6 +77,9 @@ has these settings:
 | `dedicated_bw_mhz` | Bandwidth of beams on a dedicated TWTA (default: TWTA maximum) |
 | `bw_round_mhz` | Round beam bandwidths down to a raster (0 = off) |
 | `dedicated_beams` / `shared_beams` | Optional: beam numbers that must get a dedicated / shared TWTA. Leave both empty and the tool decides |
+| `dedicated_twtas` | Optional count: how many TWTAs carry one beam each. Empty = tool decides |
+| `beams_per_shared_twta` | Optional count: most beams on one shared TWTA (no upper limit, e.g. 6 or more on RTN). With a count, only the TWTAs needed are used and the rest are reported as spare. Empty = beams spread evenly over all TWTAs |
+| `beam_bw_mhz` | Optional bandwidth per beam, e.g. `"3=300, 7=200"`. Overrides the shared/dedicated values for those beams |
 | `gateways` | Optional gateway rows for the drawing (display only; overrides the automatic rows from the gateway plan) |
 | `pol_mode` (rtn only) | `opposite_of_fwd` (default), `same_as_fwd` or `independent` |
 
@@ -187,6 +190,22 @@ How it works:
   frequencies.
 * **Polarisation:** each TWTA carries one polarisation, and TWTAs are split so that each
   polarisation carries half of the beams.
+
+## Bandwidth suggestions
+
+For every beam still below the C/I requirement, the tool proposes a smaller channel that removes
+the co-channel overlap with its close neighbours (pair C/I below requirement + 3 dB):
+
+* if the beam can keep at least half its channel, only that beam is reduced;
+* otherwise the overlapping channel is split between the two beams.
+
+The suggestions appear in the browser (with a button that copies them into "Per-beam bandwidth"),
+in the log and under each `*_Plan` sheet in Excel. Press Run again to re-plan with them.
+
+## Map background
+
+Beam maps and the gateway site map show country borders and coastlines (Natural Earth 1:50m,
+public domain, bundled with the tool; no internet needed).
 
 ## C/I method
 

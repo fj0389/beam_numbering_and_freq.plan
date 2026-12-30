@@ -43,6 +43,9 @@ fwd:                              # forward = user downlink
   bw_round_mhz: 0                # round beam bandwidth down to this raster (0 = off)
   dedicated_beams: []            # optional: beam numbers that must get a dedicated TWTA
   shared_beams: []               # optional: beam numbers that must share a TWTA
+  # dedicated_twtas: 4            # optional: how many TWTAs carry one beam (empty = tool decides)
+  # beams_per_shared_twta: 2      # optional: max beams on a shared TWTA; unused TWTAs = spare
+  # beam_bw_mhz: "3=300, 7=200"   # optional: bandwidth per beam (MHz), overrides the values above
                                  # (leave both empty and the tool decides)
   gateways:                      # optional rows drawn on the chart (display only)
     - {name: GW1, pol: RHCP, start_ghz: 17.7, stop_ghz: 18.7}
@@ -62,6 +65,9 @@ rtn:                              # return = user uplink
   bw_round_mhz: 0
   dedicated_beams: []
   shared_beams: []
+  # dedicated_twtas: 4            # optional: how many TWTAs carry one beam (empty = tool decides)
+  # beams_per_shared_twta: 2      # optional: max beams on a shared TWTA; unused TWTAs = spare
+  # beam_bw_mhz: "3=300, 7=200"   # optional: bandwidth per beam (MHz), overrides the values above
   gateways:
     - {name: GW1, pol: LHCP, start_ghz: 27.5, stop_ghz: 29.0}
     - {name: GW2, pol: RHCP, start_ghz: 27.5, stop_ghz: 28.9}

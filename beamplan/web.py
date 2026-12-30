@@ -16,7 +16,7 @@ import webbrowser
 from flask import Flask, abort, render_template_string, request, send_from_directory
 from werkzeug.utils import secure_filename
 
-from .cli import parse_ranges, run_config
+from .cli import parse_beam_bw, parse_ranges, run_config
 from .contour_image import PROJECTIONS
 from .gxt import NUMBERING_RULES
 
@@ -56,8 +56,9 @@ for _d, _band, _bw in (("fwd", "17.7-20.2", "1100"), ("rtn", "27.5-30.0", "1150"
         f"{_d}_ranges": _band, f"{_d}_pols": "RHCP,LHCP", f"{_d}_ntwta": "8",
         f"{_d}_twta_bw": _bw, f"{_d}_spacing": "200", f"{_d}_shared_mode": "equal",
         f"{_d}_shared_bw": "", f"{_d}_ded_bw": "", f"{_d}_ded_beams": "", f"{_d}_shr_beams": "",
-        f"{_d}_gateways": "",
+        f"{_d}_gateways": "", f"{_d}_n_ded": "", f"{_d}_per_shared": "", f"{_d}_beam_bw": "",
     })
+DEFAULTS["rtn_ntwta"] = "2"          # typical payload: 8 FWD TWTAs, 2 RTN TWTAs
 
 PAGE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -127,13 +128,16 @@ PAGE = r"""<!DOCTYPE html>
  <label>Number of TWTAs<input type="number" min="1" name="{{d}}_ntwta" value="{{v[d+'_ntwta']}}"></label>
  <label>TWTA max bandwidth (MHz)<input type="number" step="any" name="{{d}}_twta_bw" value="{{v[d+'_twta_bw']}}"></label>
  <label>Spacing between shared beams (MHz)<input type="number" step="any" name="{{d}}_spacing" value="{{v[d+'_spacing']}}"></label>
+ <label>Dedicated TWTAs (one beam each)<input type="number" min="0" name="{{d}}_n_ded" value="{{v[d+'_n_ded']}}" placeholder="tool decides"></label>
+ <label>Beams per shared TWTA (maximum)<input type="number" min="2" name="{{d}}_per_shared" value="{{v[d+'_per_shared']}}" placeholder="tool decides"><small>empty = beams spread evenly over all TWTAs. With a count, only the TWTAs needed are used; the rest are reported as spare</small></label>
  <label>Shared-beam bandwidth<select name="{{d}}_shared_mode">
-  <option value="equal" {{'selected' if v[d+'_shared_mode']=='equal'}}>equal: (TWTA BW − spacing) / 2</option>
+  <option value="equal" {{'selected' if v[d+'_shared_mode']=='equal'}}>equal: (TWTA BW − spacings) / beams</option>
   <option value="user" {{'selected' if v[d+'_shared_mode']=='user'}}>user-specified</option></select></label>
- <label>User shared bandwidths (MHz)<input type="text" name="{{d}}_shared_bw" value="{{v[d+'_shared_bw']}}"><small>e.g. 600, 300 (all shared TWTAs) or 600,300; 450,450; … (one per TWTA)</small></label>
+ <label>User shared bandwidths (MHz)<input type="text" name="{{d}}_shared_bw" value="{{v[d+'_shared_bw']}}"><small>one value = every shared beam (e.g. 450); a list = one per beam on each shared TWTA (600, 300); lists separated by ";" = one per TWTA</small></label>
  <label>Dedicated-beam bandwidth (MHz)<input type="text" name="{{d}}_ded_bw" value="{{v[d+'_ded_bw']}}" placeholder="TWTA max"></label>
- <label>Beams forced dedicated<input type="text" name="{{d}}_ded_beams" value="{{v[d+'_ded_beams']}}" placeholder="tool decides"></label>
- <label>Beams forced shared<input type="text" name="{{d}}_shr_beams" value="{{v[d+'_shr_beams']}}" placeholder="tool decides"></label>
+ <label>Per-beam bandwidth (MHz, optional)<input type="text" id="{{d}}_beam_bw" name="{{d}}_beam_bw" value="{{v[d+'_beam_bw']}}" placeholder="e.g. 3=300, 7=200"><small>beam number = MHz; overrides the values above for those beams</small></label>
+ <label>Beam numbers that must be dedicated<input type="text" name="{{d}}_ded_beams" value="{{v[d+'_ded_beams']}}" placeholder="optional, e.g. 1, 5"><small>beam numbers, not a count</small></label>
+ <label>Beam numbers that must be shared<input type="text" name="{{d}}_shr_beams" value="{{v[d+'_shr_beams']}}" placeholder="optional, e.g. 2, 9"></label>
  <label>Gateway rows on drawing (optional)<input type="text" name="{{d}}_gateways" value="{{v[d+'_gateways']}}"><small>e.g. GW1 RHCP 17.7-18.7; GW2 LHCP 17.7-18.9</small></label>
 </fieldset>
 {% endfor %}
@@ -187,6 +191,14 @@ document.addEventListener('click', function (e) {
   f.value = (f.value.trim() ? f.value.trim() + '; ' : '') + x + ', ' + y + ', ' + ll.replace(/\s+/g, ' ').trim();
   f.scrollIntoView({behavior: 'smooth', block: 'center'});
 });
+function useSugg(d, txt) {
+  const f = document.getElementById(d + '_beam_bw');
+  const cur = {};
+  (f.value || '').split(/[;,]/).forEach(p => { const m = p.match(/(\d+)\s*[=:]\s*([\d.]+)/); if (m) cur[m[1]] = m[2]; });
+  txt.split(',').forEach(p => { const m = p.match(/(\d+)\s*=\s*([\d.]+)/); if (m) cur[m[1]] = m[2]; });
+  f.value = Object.keys(cur).sort((a, b) => a - b).map(k => k + '=' + cur[k]).join(', ');
+  f.scrollIntoView({behavior: 'smooth', block: 'center'});
+}
 function gwBand(b){document.getElementById('gw_up').value=GW_BANDS[b][0];document.getElementById('gw_down').value=GW_BANDS[b][1];}
 </script>
 <button id="go" type="submit">Run analysis</button>
@@ -202,7 +214,15 @@ function gwBand(b){document.getElementById('gw_up').value=GW_BANDS[b][0];documen
   <table><tr><th>Beam</th><th>Pol</th><th>TWTA</th><th>Shared</th><th>Start GHz</th><th>Stop GHz</th><th>BW MHz</th><th>C/I dB</th><th>Nearest co-channel beam</th></tr>
   {% for r in d.rows %}<tr><td>{{r[0]}}</td><td>{{r[1]}}</td><td>{{r[2]}}</td><td>{{r[3]}}</td><td>{{r[4]}}</td><td>{{r[5]}}</td><td>{{r[6]}}</td><td class="{{'bad' if r[9] else ''}}">{{r[7]}}</td><td>{{r[8]}}</td></tr>{% endfor %}
   </table>
+  {% for nt in d.notes %}<div>ℹ {{nt}}</div>{% endfor %}
   {% for w in d.warnings %}<div class="bad">⚠ {{w}}</div>{% endfor %}
+  {% if d.sugg %}
+   <p><b>Bandwidth suggestions</b> (to clear co-channel overlap for beams below {{result.thr}} dB):</p>
+   <table><tr><th>Beam</th><th>Now GHz</th><th>Now MHz</th><th>Suggested GHz</th><th>Suggested MHz</th><th>Reduction MHz</th><th>C/I now → after</th><th>Why</th></tr>
+   {% for r in d.sugg %}<tr>{% for c in r %}<td>{{c}}</td>{% endfor %}</tr>{% endfor %}</table>
+   {% if d.sugg_input %}<button type="button" onclick="useSugg('{{d.key}}', '{{d.sugg_input}}')">Use suggestions as per-beam bandwidths</button>
+   <small> then press Run analysis again; the optimiser re-plans with these bandwidths</small>{% endif %}
+  {% endif %}
  {% endfor %}
  {% if result.gw %}{% set g = result.gw %}
   <h3>Gateways: {{g.n}} active ({{g.mode}} polarisation: {{g.pols}}), {{g.band}}</h3>
@@ -299,6 +319,9 @@ def _direction(f, d: str) -> dict:
         "shared_bw_mode": shared_mode, "shared_bw_mhz": shared_bw,
         "dedicated_bw_mhz": float(ded) if ded else None,
         "dedicated_beams": _nums(f[f"{d}_ded_beams"]), "shared_beams": _nums(f[f"{d}_shr_beams"]),
+        "dedicated_twtas": int(f[f"{d}_n_ded"]) if f[f"{d}_n_ded"].strip() else None,
+        "beams_per_shared_twta": int(f[f"{d}_per_shared"]) if f[f"{d}_per_shared"].strip() else None,
+        "beam_bw_mhz": parse_beam_bw(f[f"{d}_beam_bw"]),
         "gateways": _gateways(f[f"{d}_gateways"]),
     }
 
@@ -412,7 +435,12 @@ def run():
                                   gw_bands=GW_BAND_RANGES, numbering_rules=NUMBERING_RULES, projections=PROJECTIONS)
 
 
+def _fmt_ci(v: float) -> str:
+    return "no overlap" if v >= 99 else f"{v:.1f}"
+
+
 def _summarise(res: dict, run_id: str, thr: float, log: str) -> dict:
+    from .planner import suggestions_as_input
     from .excel_out import _nearest_cochannel
     labels = {"xlsx": "Excel plan", "vsdx": "Visio drawing", "png": "PNG preview",
               "lb_FWD": "FWD link-budget import", "gw_png": "Gateway plan PNG",
@@ -428,7 +456,14 @@ def _summarise(res: dict, run_id: str, thr: float, log: str) -> dict:
             rows.append([f"B{a.beam}", a.pol, a.twta, "Yes" if a.shared else "No",
                          f"{a.f_start_ghz:.4f}", f"{a.f_stop_ghz:.4f}", f"{a.bw_mhz:g}",
                          "no overlap" if ci >= 99 else f"{ci:.2f}", _nearest_cochannel(plan, a.beam), low])
-        dirs.append({"name": name, "rows": rows, "n_bad": bad, "warnings": plan.warnings})
+        sugg = [[f"B{g['beam']}", f"{g['start_ghz']:.4f}-{g['stop_ghz']:.4f}", f"{g['bw_mhz']:g}",
+                 f"{g['new_start_ghz']:.4f}-{g['new_stop_ghz']:.4f}" if g["new_bw_mhz"] else "-",
+                 f"{g['new_bw_mhz']:g}" if g["new_bw_mhz"] else "-",
+                 f"{g['reduction_mhz']:g}" if g["new_bw_mhz"] else "-",
+                 _fmt_ci(g["ci_db"]) + " → " + (_fmt_ci(g["new_ci_db"]) if g["new_ci_db"] is not None else "-"),
+                 g["reason"] if g["new_bw_mhz"] else g["action"]] for g in plan.suggestions]
+        dirs.append({"name": name, "key": name.lower(), "rows": rows, "n_bad": bad, "warnings": plan.warnings,
+                     "notes": plan.notes, "sugg": sugg, "sugg_input": suggestions_as_input(plan.suggestions)})
     out = {"run": run_id, "files": files, "png": os.path.basename(res["paths"]["png"]),
            "dirs": dirs, "thr": thr, "log": log, "gw": None, "gw_png": None, "img": None}
     ir = res.get("image")

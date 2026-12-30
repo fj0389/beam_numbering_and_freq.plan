@@ -109,9 +109,33 @@ def write_excel(path, plans: dict[str, DirectionPlan], beams_info, inputs: dict,
                 for t in plan.twtas], start_row=r0 + 1,
                widths=[12, 13, 12, 12, 12, 20, 12, 13, 10, 18, 16, 22, 12])
         ws.freeze_panes = "A2"
+        r0 += len(plan.twtas) + 3
+        for note in plan.notes:
+            ws.cell(r0, 1, note).font = Font(bold=True)
+            r0 += 1
         for w in plan.warnings:
-            r0 += len(plan.twtas) + 3
             ws.cell(r0, 1, f"WARNING: {w}").font = Font(bold=True, color="C00000")
+            r0 += 1
+        if plan.suggestions:
+            from .planner import suggestions_as_input
+            r0 += 1
+            ws.cell(r0, 1, f"Bandwidth suggestions (beams below {threshold_db} dB: reductions that clear "
+                           f"co-channel overlap)").font = Font(bold=True)
+            srows = [[f"B{g['beam']}", round(g["start_ghz"], 4), round(g["stop_ghz"], 4), round(g["bw_mhz"], 3),
+                      round(g["new_start_ghz"], 4) if g["new_bw_mhz"] else "-",
+                      round(g["new_stop_ghz"], 4) if g["new_bw_mhz"] else "-",
+                      g["new_bw_mhz"] if g["new_bw_mhz"] else "-",
+                      g["reduction_mhz"] if g["new_bw_mhz"] else "-",
+                      _ci(g["ci_db"]) if _ci(g["ci_db"]) is not None else "no overlap",
+                      (_ci(g["new_ci_db"]) if _ci(g["new_ci_db"]) is not None else "no overlap")
+                      if g["new_ci_db"] is not None else "-",
+                      g["reason"] if g["new_bw_mhz"] else g["action"]] for g in plan.suggestions]
+            _table(ws, ["Beam", "Start (GHz)", "Stop (GHz)", "BW (MHz)", "Suggested start (GHz)",
+                        "Suggested stop (GHz)", "Suggested BW (MHz)", "Reduction (MHz)", "C/I now (dB)",
+                        "C/I after (dB)", "Why"], srows, start_row=r0 + 1)
+            txt = suggestions_as_input(plan.suggestions)
+            if txt:
+                ws.cell(r0 + len(srows) + 2, 1, f"As per-beam bandwidth input: {txt}")
 
     # 3) Pairwise C/I matrices
     for d, plan in plans.items():

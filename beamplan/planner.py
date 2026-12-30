@@ -39,6 +39,9 @@ class DirectionConfig:
     shared_beams: list[int] = field(default_factory=list)      # beam numbers forced onto shared TWTAs
     shared_bw_mode: str = "equal"   # equal: (TWTA_BW - spacing)/k ; user: shared_bw_mhz
     shared_bw_mhz: list | None = None   # [bw slot1, bw slot2] or one such list per shared TWTA
+    n_dedicated: int | None = None        # TWTAs carrying one beam (None = tool decides)
+    beams_per_shared: int | None = None   # max beams on a shared TWTA (None = tool decides)
+    beam_bw_mhz: dict[int, float] = field(default_factory=dict)   # per-beam bandwidth override
     fixed_pol: dict[int, str] | None = None                    # beam number -> pol
     segments: list[tuple[float, float]] | None = None          # allowed ranges (GHz); None = whole band
 
@@ -96,10 +99,52 @@ class DirectionPlan:
     beam_numbers: list[int]
     warnings: list[str]
     separation: np.ndarray | None = None
+    notes: list[str] = field(default_factory=list)
+    suggestions: list[dict] = field(default_factory=list)
+    spare_twtas: int = 0
 
 
 def _floor_to(x: float, raster: float) -> float:
     return math.floor(x / raster + 1e-9) * raster if raster > 0 else x
+
+
+def twta_loads(cfg: DirectionConfig, n_beams: int) -> list[int]:
+    """Beams per TWTA, largest first.
+
+    Default: beams spread as evenly as possible over all TWTAs (12 beams / 8 TWTAs ->
+    4 x 2 + 4 x 1; 12 beams / 2 TWTAs -> 2 x 6). With n_dedicated and/or beams_per_shared
+    the layout follows those counts and only the TWTAs needed are used."""
+    if cfg.n_twta < 1:
+        raise ValueError(f"{cfg.name}: need at least one TWTA")
+    if cfg.n_dedicated is None and not cfg.beams_per_shared:
+        t = min(cfg.n_twta, n_beams)
+        base, extra = divmod(n_beams, t)
+        return sorted([base + 1] * extra + [base] * (t - extra), reverse=True)
+    d = int(cfg.n_dedicated or 0)
+    if d < 0 or d > n_beams:
+        raise ValueError(f"{cfg.name}: {d} dedicated TWTAs requested but there are {n_beams} beams")
+    rest = n_beams - d
+    shared: list[int] = []
+    if rest:
+        if cfg.beams_per_shared:
+            k = int(cfg.beams_per_shared)
+            if k < 2:
+                raise ValueError(f"{cfg.name}: beams per shared TWTA must be 2 or more")
+        else:
+            free = cfg.n_twta - d
+            if free < 1:
+                raise ValueError(f"{cfg.name}: {d} dedicated TWTAs leave no TWTA for the other "
+                                 f"{rest} beams (only {cfg.n_twta} TWTAs)")
+            k = max(2, math.ceil(rest / free))
+        m = math.ceil(rest / k)
+        base, extra = divmod(rest, m)          # spread evenly: 12 beams, max 5 -> 4, 4, 4
+        shared = [base + 1] * extra + [base] * (m - extra)
+    loads = sorted(shared + [1] * d, reverse=True)
+    if len(loads) > cfg.n_twta:
+        raise ValueError(f"{cfg.name}: this layout needs {len(loads)} TWTAs ({d} dedicated + "
+                         f"{len(shared)} shared with up to {max(shared, default=0)} beams) but the "
+                         f"payload has {cfg.n_twta}; add TWTAs, or allow more beams per shared TWTA")
+    return loads
 
 
 def build_positions(cfg: DirectionConfig, n_beams: int, pol_counts: dict[str, int] | None = None):
@@ -111,11 +156,7 @@ def build_positions(cfg: DirectionConfig, n_beams: int, pol_counts: dict[str, in
             raise ValueError(f"{cfg.name}: frequency ranges {a0}-{b0} and {a1}-{b1} GHz overlap")
     # A TWTA channel must sit inside one contiguous allowed range.
     band_mhz = max(b - a for a, b in segs) * 1000
-    t = min(cfg.n_twta, n_beams)
-    if t < 1:
-        raise ValueError(f"{cfg.name}: need at least one TWTA")
-    base, extra = divmod(n_beams, t)
-    loads = sorted([base + 1] * extra + [base] * (t - extra), reverse=True)
+    loads = twta_loads(cfg, n_beams)
 
     pols = list(cfg.polarizations)
     twta_pol: list[str] = []
@@ -155,9 +196,12 @@ def build_positions(cfg: DirectionConfig, n_beams: int, pol_counts: dict[str, in
             else:
                 bws = [float(x) for x in user_bw]
             shared_idx += 1
+            if len(bws) == 1:                    # one value: every shared beam gets it
+                bws = bws * k
             if len(bws) != k:
-                raise ValueError(f"{cfg.name}: shared_bw_mhz gives {len(bws)} bandwidths but "
-                                 f"{k} beams share each TWTA")
+                raise ValueError(f"{cfg.name}: user shared bandwidths give {len(bws)} values but "
+                                 f"{k} beams share this TWTA; give one value for all beams, or "
+                                 f"{k} values")
             need = sum(bws) + (k - 1) * cfg.shared_spacing_mhz
             if need > cfg.twta_max_bw_mhz + 1e-6:
                 raise ValueError(f"{cfg.name}: shared bandwidths {bws} + spacing = {need:g} MHz "
@@ -175,41 +219,69 @@ def build_positions(cfg: DirectionConfig, n_beams: int, pol_counts: dict[str, in
     return positions, spans, twta_pol
 
 
-def channel_starts(cfg, spans):
-    """Candidate start frequencies (GHz) for each TWTA channel: low- or high-aligned in every
-    allowed range it fits into."""
+def segment_candidates(cfg):
+    """Where a TWTA channel may sit: (range start, range stop, edge) with edge 0 = aligned to
+    the low end of an allowed range, 1 = aligned to its high end."""
     mode = cfg.twta_alignment
     out = []
-    for sp in spans:
-        span = sp / 1000
-        c = []
-        for a, b in cfg.allowed_segments():
-            if span <= (b - a) + 1e-9:
-                if mode in ("auto", "low"):
-                    c.append(round(a, 9))
-                if mode in ("auto", "high"):
-                    c.append(round(b - span, 9))
-        c = sorted(set(c))
-        if not c:
-            raise ValueError(f"{cfg.name}: a {sp:g} MHz TWTA channel does not fit in any allowed "
-                             f"frequency range; widen a range or reduce TWTA/beam bandwidth")
-        out.append(c)
+    for a, b in cfg.allowed_segments():
+        if mode in ("auto", "low"):
+            out.append((a, b, 0))
+        if mode in ("auto", "high"):
+            out.append((a, b, 1))
     return out
 
 
-def _freqs(cfg, positions, starts, align):
-    lo = np.empty(len(positions))
-    hi = np.empty(len(positions))
-    for idx, pos in enumerate(positions):
-        start = starts[pos.twta][align[pos.twta]]
-        f0 = start + pos.offset_mhz / 1000
-        lo[idx], hi[idx] = f0, f0 + pos.bw_mhz / 1000
-    return lo, hi
+class _Layout:
+    """Beam frequencies for an assignment (beam at each position) and TWTA alignment.
+    A beam's bandwidth is its per-beam value if given, else the position's default, so the
+    width of a shared TWTA channel depends on which beams it carries."""
+
+    def __init__(self, cfg, positions, n_twta, beam_bw):
+        self.cfg = cfg
+        self.positions = positions
+        self.cands = segment_candidates(cfg)
+        self.twta_pos = [sorted((pi for pi, p in enumerate(positions) if p.twta == t),
+                                key=lambda pi: positions[pi].slot) for t in range(n_twta)]
+        self.pos_bw = np.array([p.bw_mhz for p in positions])
+        self.beam_bw = beam_bw
+        self.limit = [min(cfg.twta_max_bw_mhz, (b - a) * 1000) for a, b, _ in self.cands]
+
+    def bandwidths(self, perm):
+        bw = self.pos_bw.copy()
+        own = self.beam_bw[perm]
+        has = ~np.isnan(own)
+        bw[has] = own[has]
+        return bw
+
+    def spans(self, perm):
+        bw = self.bandwidths(perm)
+        sp = self.cfg.shared_spacing_mhz
+        return [bw[pis].sum() + sp * (len(pis) - 1) for pis in self.twta_pos], bw
+
+    def freqs(self, perm, align):
+        """lo, hi (GHz) per position and the total MHz by which TWTA channels overflow."""
+        n = len(self.positions)
+        lo, hi = np.empty(n), np.empty(n)
+        bw = self.bandwidths(perm)
+        sp = self.cfg.shared_spacing_mhz
+        excess = 0.0
+        for t, pis in enumerate(self.twta_pos):
+            span = bw[pis].sum() + sp * (len(pis) - 1)
+            a, b, edge = self.cands[align[t]]
+            excess += max(0.0, span - self.limit[align[t]])
+            start = a if edge == 0 else b - span / 1000
+            off = 0.0
+            for pi in pis:
+                lo[pi] = start + off / 1000
+                hi[pi] = lo[pi] + bw[pi] / 1000
+                off += bw[pi] + sp
+        return lo, hi, excess
 
 
 def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xpd_db: float | None,
              iterations: int, restarts: int, seed: int, agg_full: AggregateCI | None = None,
-             separation: np.ndarray | None = None) -> DirectionPlan:
+             separation: np.ndarray | None = None, ci_threshold: float = 20.0) -> DirectionPlan:
     n = len(beam_numbers)
     warnings: list[str] = []
     pol_counts = None
@@ -223,12 +295,29 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
         built = build_positions(cfg, n)
     positions, spans, twta_pol = built
     n_twta = len(spans)
-    starts = channel_starts(cfg, spans)
-    n_cand = np.array([len(c) for c in starts])
+    num_to_idx = {b: i for i, b in enumerate(beam_numbers)}
+    beam_bw = np.full(n, np.nan)
+    band_mhz = max(b - a for a, b in cfg.allowed_segments()) * 1000
+    for b, v in (cfg.beam_bw_mhz or {}).items():
+        if int(b) not in num_to_idx:
+            raise ValueError(f"{cfg.name}: per-beam bandwidth given for B{b}, which is not in the GXT file")
+        v = float(v)
+        if v <= 0 or v > min(cfg.twta_max_bw_mhz, band_mhz) + 1e-9:
+            raise ValueError(f"{cfg.name}: B{b} bandwidth {v:g} MHz must be above 0 and at most "
+                             f"{min(cfg.twta_max_bw_mhz, band_mhz):g} MHz (TWTA maximum / widest range)")
+        beam_bw[num_to_idx[int(b)]] = _floor_to(v, cfg.bw_round_mhz)
+    lay = _Layout(cfg, positions, n_twta, beam_bw)
+    n_cand_all = len(lay.cands)
+    # Alignment choices that fit each TWTA's default channel width (used to start the search).
+    fit0 = [[c for c in range(n_cand_all) if spans[t] <= lay.limit[c] + 1e-6] for t in range(n_twta)]
+    for t, f in enumerate(fit0):
+        if not f and not cfg.beam_bw_mhz:
+            raise ValueError(f"{cfg.name}: a {spans[t]:g} MHz TWTA channel does not fit in any allowed "
+                             f"frequency range; widen a range or reduce TWTA/beam bandwidth")
+    n_cand = np.full(n_twta, n_cand_all)
 
     # allowed[b, pos]: beam b may sit at position pos
     allowed = np.ones((n, n), dtype=bool)
-    num_to_idx = {b: i for i, b in enumerate(beam_numbers)}
     for b in cfg.dedicated_beams:
         if b in num_to_idx:
             allowed[num_to_idx[b]] = [p.k == 1 for p in positions]
@@ -244,7 +333,7 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
     rng = np.random.default_rng(seed)
 
     def score(perm, align):
-        lo, hi = _freqs(cfg, positions, starts, align)
+        lo, hi, excess = lay.freqs(perm, align)
         # perm[pos] = beam index at that position -> per-beam arrays
         pol = np.empty(n, dtype=object)
         blo, bhi = np.empty(n), np.empty(n)
@@ -253,6 +342,8 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
         w = weights(pol, blo, bhi, xpd_db)
         ci = agg.per_beam(w)
         s = ci.min() + 0.02 * ci.mean() - 0.0001 * np.sort(ci)[:2].sum()
+        if excess > 0:                 # a TWTA channel is wider than allowed: infeasible
+            s -= 1e4 + 10 * excess
         if separation is not None:
             # When C/I is clean everywhere, prefer plans whose co-channel co-polar beams are
             # furthest apart (in beamwidths), which keeps margin against pattern uncertainty.
@@ -279,7 +370,7 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
         raise ValueError(f"{cfg.name}: constraints (dedicated beams / polarisation) cannot be met")
 
     def init_align():
-        return np.array([rng.integers(k) for k in n_cand])
+        return np.array([f[rng.integers(len(f))] if f else rng.integers(n_cand_all) for f in fit0])
 
     best = None
     for _ in range(max(1, restarts)):
@@ -329,7 +420,13 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
     _, ci, w = score(perm, align)
     if agg_full is not None:            # exact evaluation over every coverage point
         ci = agg_full.per_beam(w)
-    lo, hi = _freqs(cfg, positions, starts, align)
+    lo, hi, excess = lay.freqs(perm, align)
+    if excess > 1e-6:
+        sp_now, _ = lay.spans(perm)
+        worst = max(range(n_twta), key=lambda t: sp_now[t] - lay.limit[align[t]])
+        raise ValueError(f"{cfg.name}: the beam bandwidths do not fit: a TWTA would need "
+                         f"{sp_now[worst]:g} MHz but at most {lay.limit[align[worst]]:g} MHz is available "
+                         f"(TWTA maximum or allowed range). Reduce per-beam / shared bandwidths or spacing")
 
     # Name TWTAs per polarisation in frequency order for a readable plan.
     twta_beams: dict[int, list[int]] = {t: [] for t in range(n_twta)}
@@ -348,4 +445,120 @@ def optimise(cfg: DirectionConfig, beam_numbers: list[int], agg: AggregateCI, xp
         twtas.append(TwtaChannel(tname[t], twta_pol[t], round(lo[pis[0]], 6), round(hi[pis[-1]], 6),
                                  [beam_numbers[perm[pi]] for pi in pis]))
     ci_agg = {beam_numbers[i]: float(ci[i]) for i in range(n)}
-    return DirectionPlan(cfg, assigns, twtas, ci_agg, agg.pair, w, beam_numbers, warnings, separation)
+    plan = DirectionPlan(cfg, assigns, twtas, ci_agg, agg.pair, w, beam_numbers, warnings, separation)
+    loads = [len(t.beams) for t in twtas]
+    plan.spare_twtas = cfg.n_twta - n_twta
+    plan.notes.append(f"{n_twta} of {cfg.n_twta} TWTAs used ("
+                      f"{sum(1 for k in loads if k == 1)} dedicated, "
+                      f"{sum(1 for k in loads if k > 1)} shared"
+                      + (f" with {'/'.join(map(str, sorted({k for k in loads if k > 1}, reverse=True)))} beams"
+                         if any(k > 1 for k in loads) else "") + ")"
+                      + (f"; {plan.spare_twtas} spare" if plan.spare_twtas else ""))
+    plan.suggestions = suggest_bandwidth(plan, agg_full or agg, xpd_db, ci_threshold)
+    return plan
+
+
+def _subtract(iv: tuple[float, float], cuts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    pieces = [iv]
+    for c0, c1 in cuts:
+        nxt = []
+        for a, b in pieces:
+            if c1 <= a or c0 >= b:
+                nxt.append((a, b))
+                continue
+            if c0 > a:
+                nxt.append((a, c0))
+            if c1 < b:
+                nxt.append((c1, b))
+        pieces = nxt
+    return pieces
+
+
+def suggest_bandwidth(plan: DirectionPlan, agg: AggregateCI, xpd_db: float | None,
+                      threshold: float, margin_db: float = 3.0, min_keep: float = 0.1) -> list[dict]:
+    """Bandwidth reductions that remove harmful co-frequency overlap, for beams below the C/I
+    threshold (harmful = co-polar beam with single-interferer C/I < threshold + margin).
+
+    Per victim, worst first:
+      * reduce the victim alone, keeping the largest part of its channel no harmful beam
+        uses, when that costs it at most half its bandwidth;
+      * otherwise split each overlap between the victim and the other beam (both give up
+        part of their channel, e.g. two beams on the same 200 MHz -> 100 MHz each).
+    Each change is taken into account for the following beams; C/I after is re-computed."""
+    idx = {b: i for i, b in enumerate(plan.beam_numbers)}
+    num = plan.beam_numbers
+    n = len(idx)
+    pol = np.empty(n, dtype=object)
+    lo, hi = np.empty(n), np.empty(n)
+    for a in plan.assignments:
+        i = idx[a.beam]
+        pol[i], lo[i], hi[i] = a.pol, a.f_start_ghz, a.f_stop_ghz
+    lo0, hi0 = lo.copy(), hi.copy()
+    w = weights(pol, lo, hi, xpd_db)
+    ci = agg.per_beam(w)
+    ci0 = ci.copy()
+    changed: dict[int, str] = {}           # beam index -> reason
+    unsolved = []
+    for i in np.argsort(ci):
+        if ci[i] >= threshold:
+            continue
+        harm = [j for j in range(n) if w[i, j] >= 1.0 and agg.pair[i, j] < threshold + margin_db]
+        if not harm:
+            continue
+        names = ", ".join(f"B{num[j]}" for j in harm)
+        bw_i = hi[i] - lo[i]
+        # Option 1: the victim alone gives up the overlap.
+        pieces = [q for q in _subtract((lo[i], hi[i]), [(max(lo[i], lo[j]), min(hi[i], hi[j])) for j in harm])
+                  if q[1] - q[0] > 1e-9]
+        best = max(pieces, key=lambda q: q[1] - q[0]) if pieces else None
+        lo2, hi2 = lo.copy(), hi.copy()
+        if best and best[1] - best[0] >= 0.5 * bw_i - 1e-9:
+            lo2[i], hi2[i] = best
+            changed[i] = f"clears overlap with {names}"
+        else:
+            # Option 2: split each overlap between the two beams.
+            ok = True
+            for j in harm:
+                c0, c1 = max(lo2[i], lo2[j]), min(hi2[i], hi2[j])
+                if c1 <= c0:
+                    continue
+                m = (c0 + c1) / 2
+                if lo2[i] <= lo2[j] and hi2[i] <= hi2[j]:      # victim on the low side
+                    hi2[i], lo2[j] = m, m
+                elif lo2[i] >= lo2[j] and hi2[i] >= hi2[j]:    # victim on the high side
+                    lo2[i], hi2[j] = m, m
+                else:                                          # one channel inside the other
+                    ok = False
+                    break
+                changed[j] = f"shares its channel with B{num[i]}"
+            if not ok or min(hi2[k] - lo2[k] for k in [i] + harm) < min_keep * min(hi0[k] - lo0[k] for k in [i] + harm):
+                unsolved.append((i, names))
+                for j in harm:
+                    changed.pop(j, None) if lo2[j] == lo[j] and hi2[j] == hi[j] else None
+                continue
+            changed[i] = f"shares its channel with {names}"
+        lo, hi = lo2, hi2
+        w = weights(pol, lo, hi, xpd_db)
+        ci = agg.per_beam(w)
+    out = []
+    for i in sorted(changed, key=lambda k: num[k]):
+        if abs(lo[i] - lo0[i]) < 1e-9 and abs(hi[i] - hi0[i]) < 1e-9:
+            continue
+        bw0, bw1 = (hi0[i] - lo0[i]) * 1000, (hi[i] - lo[i]) * 1000
+        out.append({"beam": num[i], "start_ghz": lo0[i], "stop_ghz": hi0[i], "bw_mhz": bw0,
+                    "new_start_ghz": lo[i], "new_stop_ghz": hi[i], "new_bw_mhz": round(bw1, 3),
+                    "reduction_mhz": round(bw0 - bw1, 3), "ci_db": float(ci0[i]), "new_ci_db": float(ci[i]),
+                    "reason": changed[i],
+                    "action": f"reduce {bw0:g} -> {bw1:g} MHz ({lo[i]:.4f}-{hi[i]:.4f} GHz), {changed[i]}"})
+    for i, names in unsolved:
+        out.append({"beam": num[i], "start_ghz": lo0[i], "stop_ghz": hi0[i], "bw_mhz": (hi0[i] - lo0[i]) * 1000,
+                    "new_start_ghz": None, "new_stop_ghz": None, "new_bw_mhz": None, "reduction_mhz": None,
+                    "ci_db": float(ci0[i]), "new_ci_db": None, "reason": f"overlap with {names}",
+                    "action": f"no useful reduction (overlap with {names}): move the beam to other "
+                              f"frequencies or polarisation"})
+    return out
+
+
+def suggestions_as_input(sugg: list[dict]) -> str:
+    """Per-beam bandwidth text for the suggestions, e.g. '5=300, 9=250'."""
+    return ", ".join(f"{s['beam']}={s['new_bw_mhz']:g}" for s in sugg if s.get("new_bw_mhz"))

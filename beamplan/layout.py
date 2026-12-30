@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .basemap import BORDER, LAND, SEA, countries
 from .planner import DirectionPlan
 
 C_BEAM = "#00B0F0"
@@ -55,6 +56,7 @@ class Line:
     color: str = "#000000"
     weight_pt: float = 0.75
     closed: bool = False
+    fill: str | None = None        # fill colour for a closed outline (e.g. land on a map)
 
 
 @dataclass
@@ -172,7 +174,8 @@ def _beam_map(page: Page, beams, plan_fwd: DirectionPlan, coverage_level_db: flo
     def xy(lon, lat):
         return ox + (lon - lo0) * kx * s, oy + (lat - la0) * s
 
-    page.items.append(Rect(ox, oy, mw, mh, "#F2F2F2", "#7F7F7F"))
+    page.items.append(Rect(ox, oy, mw, mh, SEA, "#7F7F7F"))
+    _land(page, xy, lo0, lo1, la0, la1)
     for b, c in polys:
         col = POL_COLORS[pols.index(pol_of[b.number]) % 2] if b.number in pol_of else "#000000"
         page.items.append(Line([xy(a, o) for a, o in zip(c.lon, c.lat)], col, 1.0, closed=True))
@@ -193,6 +196,13 @@ def _beam_map(page: Page, beams, plan_fwd: DirectionPlan, coverage_level_db: flo
         lx += 1.2
     page.items.append(Text(lx, ly, 2.0, 0.16, f"Beam contour: {coverage_level_db:g} dB", 7, "left"))
     page.items.append(Text(ox, oy + mh + 0.05, mw, 0.2, "Beam map (FWD polarisation)", 9, "left", bold=True))
+
+
+def _land(page: Page, xy, lo0, lo1, la0, la1):
+    """Country outlines (land filled) as the map background."""
+    for poly in countries(lo0, lo1, la0, la1):
+        pts = [xy(a, o) for a, o in poly]
+        page.items.append(Line(pts, BORDER, 0.4, closed=True, fill=LAND))
 
 
 def build_page(plans: dict[str, DirectionPlan], beams, gateways: dict, coverage_level_db: float,
@@ -304,13 +314,14 @@ def _site_map(page: Page, gp, beams, x0, y0, w, h):
     def xy(lon, lat):
         return ox + (lon - lo0) * kx * s, oy + (lat - la0) * s
 
-    page.items.append(Rect(ox, oy, mw, mh, "#F2F2F2", "#7F7F7F"))
+    page.items.append(Rect(ox, oy, mw, mh, SEA, "#7F7F7F"))
+    _land(page, xy, lo0, lo1, la0, la1)
     page.items.append(Text(ox, oy + mh + 0.05, mw, 0.2, "Proposed gateway sites (outside user-beam contours)",
                            9, "left", bold=True))
     for b, c in zip(beams, edges):
-        page.items.append(Line([xy(a, o) for a, o in zip(c.lon, c.lat)], "#A6A6A6", 0.75, closed=True))
+        page.items.append(Line([xy(a, o) for a, o in zip(c.lon, c.lat)], "#4472C4", 0.75, closed=True))
         bx, by = xy(b.lon0, b.lat0)
-        page.items.append(Text(bx - 0.2, by - 0.1, 0.4, 0.2, str(b.number), 8, color="#7F7F7F"))
+        page.items.append(Text(bx - 0.2, by - 0.1, 0.4, 0.2, str(b.number), 8, color="#2F5597"))
     for st in gp.sites:
         px, py = xy(st.lon, st.lat)
         col = "#C00000" if st.role == "active" else "#ED7D31"
@@ -320,7 +331,7 @@ def _site_map(page: Page, gp, beams, x0, y0, w, h):
     page.items.append(Text(ox + 0.17, oy - 0.38, 1.0, 0.16, "active gateway", 7, "left"))
     page.items.append(Rect(ox + 1.3, oy - 0.36, 0.12, 0.12, "#ED7D31", "#000000"))
     page.items.append(Text(ox + 1.47, oy - 0.38, 1.0, 0.16, "spare gateway", 7, "left"))
-    page.items.append(Text(ox + 2.6, oy - 0.38, 2.6, 0.16, "grey: outermost user-beam contours", 7, "left"))
+    page.items.append(Text(ox + 2.6, oy - 0.38, 2.6, 0.16, "blue: outermost user-beam contours", 7, "left"))
 
 
 def build_image_page(image_path: str, title: str, note: str = "") -> Page:

@@ -225,3 +225,69 @@ def test_contour_image_manual_and_visio(tmp_path):
     xml = z.read(rels[0].replace("_rels/", "").replace(".rels", "")).decode()
     check_order(xml)
     assert "ForeignData" in xml
+
+
+def _cfg_dirs(**dirs):
+    d = lambda **k: {"polarizations": ["RHCP", "LHCP"], "twta_alignment": "auto", **k}  # noqa: E731
+    cfg = {"project": "t", "gxt": {"fwd": os.path.abspath(TX), "rtn": os.path.abspath(GXT)},
+           "analysis": {"coverage_level_db": -5, "ci_threshold_db": 20, "sidelobe_floor_db": None},
+           "optimiser": {"iterations": 600, "restarts": 2, "seed": 1}, "output": {"basename": "t"}}
+    cfg.update({k: d(**v) for k, v in dirs.items()})
+    return cfg
+
+
+def test_twta_counts_and_per_beam_bw(tmp_path):
+    from beamplan.cli import run_config
+    cfg = _cfg_dirs(
+        fwd=dict(band_ghz="17.7-20.2", n_twta=8, twta_max_bw_mhz=1100, shared_spacing_mhz=100,
+                 shared_bw_mode="user", shared_bw_mhz=[450], dedicated_bw_mhz=900,
+                 dedicated_twtas=4, beams_per_shared_twta=2),
+        rtn=dict(band_ghz="27.5-30.0", n_twta=8, twta_max_bw_mhz=1150, shared_spacing_mhz=20,
+                 beams_per_shared_twta=6, shared_bw_mode="user", shared_bw_mhz=[125],
+                 beam_bw_mhz="3=60, B7=200"))
+    r = run_config(cfg, ".", str(tmp_path), quiet=True)
+    fwd, rtn = r["plans"]["FWD"], r["plans"]["RTN"]
+    assert sorted(len(t.beams) for t in fwd.twtas) == [1, 1, 1, 1, 2, 2, 2, 2]
+    assert {a.bw_mhz for a in fwd.assignments if a.shared} == {450}       # one value for all
+    assert {a.bw_mhz for a in fwd.assignments if not a.shared} == {900}
+    assert [len(t.beams) for t in rtn.twtas] == [6, 6] and rtn.spare_twtas == 6
+    bw = {a.beam: a.bw_mhz for a in rtn.assignments}
+    assert bw[3] == 60 and bw[7] == 200 and bw[1] == 125
+    for t in rtn.twtas:                                                    # channel fits the TWTA
+        assert (t.f_stop_ghz - t.f_start_ghz) * 1000 <= 1150 + 1e-6
+        assert 27.5 - 1e-9 <= t.f_start_ghz and t.f_stop_ghz <= 30.0 + 1e-9
+
+
+def test_layout_errors(tmp_path):
+    from beamplan.cli import run_config
+    too_many = _cfg_dirs(fwd=dict(band_ghz="17.7-20.2", n_twta=8, twta_max_bw_mhz=1100,
+                                  shared_spacing_mhz=100, dedicated_twtas=7, beams_per_shared_twta=2))
+    with pytest.raises(ValueError, match="needs 10 TWTAs"):
+        run_config(too_many, ".", str(tmp_path), quiet=True)
+    no_fit = _cfg_dirs(fwd=dict(band_ghz="29.5-30.0", n_twta=2, twta_max_bw_mhz=1150,
+                                shared_spacing_mhz=0, shared_bw_mode="user", shared_bw_mhz=[125]))
+    with pytest.raises(ValueError, match="does not fit"):
+        run_config(no_fit, ".", str(tmp_path), quiet=True)
+
+
+def test_bandwidth_suggestions(tmp_path):
+    from beamplan.cli import run_config
+    from beamplan.planner import suggestions_as_input
+    cfg = _cfg_dirs(fwd=dict(band_ghz="17.7-18.3", n_twta=4, twta_max_bw_mhz=600,
+                             shared_spacing_mhz=0, beams_per_shared_twta=3))
+    cfg["analysis"].update(ci_threshold_db=30, sidelobe_floor_db=-30)     # force co-channel conflicts
+    plan = run_config(cfg, ".", str(tmp_path), quiet=True)["plans"]["FWD"]
+    sugg = [s for s in plan.suggestions if s["new_bw_mhz"]]
+    assert sugg
+    for s in sugg:
+        assert s["new_bw_mhz"] < s["bw_mhz"] and s["new_ci_db"] > s["ci_db"]
+        assert s["start_ghz"] - 1e-9 <= s["new_start_ghz"] and s["new_stop_ghz"] <= s["stop_ghz"] + 1e-9
+    assert "=" in suggestions_as_input(plan.suggestions)
+
+
+def test_basemap_clip():
+    from beamplan.basemap import countries
+    polys = countries(34, 62, 15, 38)                     # Middle East box
+    assert len(polys) > 10
+    for p in polys:
+        assert p[:, 0].min() >= 34 - 1e-6 and p[:, 0].max() <= 62 + 1e-6
